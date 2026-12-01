@@ -1634,8 +1634,22 @@ const KNOWN_TEMP_RANGES: &[(&str, &str, [i16; 7])] = &[
         "FRANDBAT01",
         [2732, 2932, 3182, 3182, 3252, 3282, 10],
     ),
+    // FW 03.09: 0, 20, 45, 45, 45, 55C, 1C
+    (
+        "NVT",
+        "FRANGWAT01",
+        [2732, 2932, 3182, 3182, 3182, 3282, 10],
+    ),
+    // FW 03.09: 0, 20, 45, 45, 45, 55C, 1C
+    (
+        "NVT",
+        "Framework Laptop",
+        [2732, 2932, 3182, 3182, 3182, 3282, 10],
+    ),
     // FW 03.09: 0, 10, 25, 35, 45, 60C, 0C
     ("ATC", "FRANEDA", [2732, 2832, 2982, 3082, 3182, 3332, 0]),
+    // FW 03.09: 0, 10, 10, 45, 60, 60C, 0C
+    ("ATC", "FRANDZG", [2732, 2832, 2832, 3182, 3332, 3332, 0]),
 ];
 
 /// Temperature above which time spent counts as aging the battery faster
@@ -3140,6 +3154,16 @@ mod tests {
         }
         assert_eq!(ranges.hysteresis, 0.0);
         assert!(!ranges.from_battery);
+
+        // Thresholds of all known packs must be in ascending order
+        for (manuf, device, values) in KNOWN_TEMP_RANGES {
+            assert!(
+                values[..6].windows(2).all(|w| w[0] <= w[1]),
+                "{} {} thresholds not ascending",
+                manuf,
+                device
+            );
+        }
 
         // Not read (sealed), or the 24 bytes an earlier version read from
         // the R4 address, which are R3 Elevated Degrade settings
