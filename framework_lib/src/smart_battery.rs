@@ -1618,22 +1618,55 @@ fn decode_lstatus(lstatus: u8) -> Vec<&'static str> {
 }
 
 /// Charge temperature ranges of LifeTime Data Blocks 6-12 and ChargingStatus.
-/// The temperature thresholds are configured in data flash, which we can only read while unsealed.
+/// The temperature thresholds are configured per pack in data flash, which we
+/// can only read while unsealed. See KNOWN_TEMP_RANGES for sealed packs.
 const TEMP_RANGES: [&str; 7] = ["UT", "LT", "STL", "RT", "STH", "HT", "OT"];
 
-/// Charge temperature range thresholds from data flash (R3 layout), in C.
-/// Returns the thresholds in ascending order (T1, T2, T5, T6, T3, T4),
-/// which separate the TEMP_RANGES, and the hysteresis.
-fn temp_range_thresholds(data: &BatteryData) -> Option<([f32; 6], f32)> {
-    let tr = &data.temp_ranges;
-    if tr.len() != 14 {
-        return None;
-    }
+/// Charge temperature range thresholds of packs we've read them from while
+/// unsealed, to show them while sealed. In data flash format (0.1K):
+/// T1, T2, T5, T6, T3, T4, Hysteresis.
+/// The EC's battery config only has the outer limits (T1, T4) as
+/// charging_min_c and charging_max_c, so the others must come from the pack.
+const KNOWN_TEMP_RANGES: &[(&str, &str, [i16; 7])] = &[
+    // FW 03.09: 0, 20, 45, 45, 52, 55C, 1C
+    (
+        "NVT",
+        "FRANDBAT01",
+        [2732, 2932, 3182, 3182, 3252, 3282, 10],
+    ),
+];
+
+struct TempRanges {
+    /// Thresholds in C, in ascending order (T1, T2, T5, T6, T3, T4),
+    /// which separate the TEMP_RANGES
+    thresholds: [f32; 6],
+    hysteresis: f32,
+    /// Read from the battery, rather than known for this pack
+    from_battery: bool,
+}
+
+/// Charge temperature range thresholds, read from data flash (R3 layout)
+/// while unsealed, or known for this pack.
+fn temp_range_thresholds(data: &BatteryData) -> Option<TempRanges> {
+    let (values, from_battery): ([i16; 7], bool) = if data.temp_ranges.len() == 14 {
+        let tr = &data.temp_ranges;
+        (
+            core::array::from_fn(|i| i16::from_le_bytes([tr[i * 2], tr[i * 2 + 1]])),
+            true,
+        )
+    } else {
+        let (_, _, values) = KNOWN_TEMP_RANGES.iter().find(|(manuf, device, _)| {
+            *manuf == data.manufacturer_name && *device == data.device_name
+        })?;
+        (*values, false)
+    };
     // I2 values in 0.1K, hysteresis in 0.1K
-    let value = |i: usize| i16::from_le_bytes([tr[i * 2], tr[i * 2 + 1]]) as f32 / 10.0;
     // TI's defaults use 2732 for 0C, e.g. T2 = 2852 is 12C
-    let thresholds = core::array::from_fn(|i| value(i) - 273.2);
-    Some((thresholds, value(6)))
+    Some(TempRanges {
+        thresholds: core::array::from_fn(|i| values[i] as f32 / 10.0 - 273.2),
+        hysteresis: values[6] as f32 / 10.0,
+        from_battery,
+    })
 }
 /// RSOC ranges in each of LifeTime Data Blocks 6-12, the first one is configurable
 const SOC_RANGES: [&str; 8] = [
@@ -1916,8 +1949,17 @@ pub fn display_battery_data(data: &BatteryData) {
                 println!("  - {}", flag);
             }
         }
-        if let Some((thresholds, hysteresis)) = temp_range_thresholds(data) {
-            println!("Charge Temperature Ranges:");
+        if let Some(ranges) = temp_range_thresholds(data) {
+            let TempRanges {
+                thresholds,
+                hysteresis,
+                from_battery,
+            } = ranges;
+            if from_battery {
+                println!("Charge Temperature Ranges:");
+            } else {
+                println!("Charge Temperature Ranges (known for this pack, not read):");
+            }
             println!("  {:<4}< {:.1}C", TEMP_RANGES[0], thresholds[0]);
             for (i, name) in TEMP_RANGES[1..6].iter().enumerate() {
                 // A range is unused if both thresholds are the same
@@ -2289,9 +2331,9 @@ pub fn display_battery_data(data: &BatteryData) {
         }
 
         if let Some(hours) = lifetime_temp_soc_hours(data) {
-            // Thresholds are only known when unsealed
+            // Thresholds are only known when unsealed or for known packs
             let labels: [String; 7] = match temp_range_thresholds(data) {
-                Some((t, _)) => core::array::from_fn(|i| {
+                Some(TempRanges { thresholds: t, .. }) => core::array::from_fn(|i| {
                     let range = match i {
                         0 => format!("<{:.0}C", t[0]),
                         6 => format!(">{:.0}C", t[5]),
@@ -3047,12 +3089,26 @@ mod tests {
             temp_ranges: encode(&[2732, 2852, 2932, 2982, 3032, 3282, 10]),
             ..Default::default()
         };
-        let (thresholds, hysteresis) = temp_range_thresholds(&data).unwrap();
+        let ranges = temp_range_thresholds(&data).unwrap();
         let expected = [0.0, 12.0, 20.0, 25.0, 30.0, 55.0];
-        for (t, e) in thresholds.iter().zip(expected) {
+        for (t, e) in ranges.thresholds.iter().zip(expected) {
             assert!((t - e).abs() < 0.01, "{} != {}", t, e);
         }
-        assert_eq!(hysteresis, 1.0);
+        assert_eq!(ranges.hysteresis, 1.0);
+        assert!(ranges.from_battery);
+
+        // Sealed, but a known pack
+        let data = BatteryData {
+            manufacturer_name: "NVT".to_string(),
+            device_name: "FRANDBAT01".to_string(),
+            ..Default::default()
+        };
+        let ranges = temp_range_thresholds(&data).unwrap();
+        let expected = [0.0, 20.0, 45.0, 45.0, 52.0, 55.0];
+        for (t, e) in ranges.thresholds.iter().zip(expected) {
+            assert!((t - e).abs() < 0.01, "{} != {}", t, e);
+        }
+        assert!(!ranges.from_battery);
 
         // Not read (sealed), or the 24 bytes an earlier version read from
         // the R4 address, which are R3 Elevated Degrade settings
