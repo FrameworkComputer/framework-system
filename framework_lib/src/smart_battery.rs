@@ -884,16 +884,37 @@ impl SmartBattery {
     /// Read a ManufacturerAccess block command by writing the sub-command
     /// to register 0x00 and reading the response from 0x44.
     /// The response starts with the sub-command it belongs to.
+    ///
+    /// The EC reads OperationStatus (0x0054) the same way on every charge loop
+    /// iteration (battery_get_disconnect_state() for batteries with
+    /// FUEL_GAUGE_FLAG_MFGACC), so the response can belong to the EC's command
+    /// if it was sent in between ours. In that case try again.
     fn mac_read(&self, ec: &CrosEc, subcmd: u16, max_len: u16) -> EcResult<Vec<u8>> {
-        self.smbus_write_block(ec, 0x00, &subcmd.to_le_bytes())?;
-        let data = self.read_block(ec, 0x44, max_len)?;
-        if data.get(..2) != Some(&subcmd.to_le_bytes()[..]) {
-            return Err(EcError::DeviceError(format!(
-                "MAC 0x{:04X} response is for a different command: {:02X?}",
-                subcmd, data
-            )));
+        const ATTEMPTS: usize = 3;
+        // Sub-command plus up to 32 bytes of data. Always read the maximum,
+        // because a response to another command can be longer than ours.
+        const MAC_MAX_LEN: u16 = 34;
+        let mut data = Vec::new();
+        for _ in 0..ATTEMPTS {
+            self.smbus_write_block(ec, 0x00, &subcmd.to_le_bytes())?;
+            data = self.read_block(ec, 0x44, MAC_MAX_LEN)?;
+            if data.get(..2) != Some(&subcmd.to_le_bytes()[..]) {
+                continue;
+            }
+            if data.len() > max_len as usize {
+                return Err(EcError::DeviceError(format!(
+                    "MAC 0x{:04X} response length {} exceeds maximum {}",
+                    subcmd,
+                    data.len(),
+                    max_len
+                )));
+            }
+            return Ok(data);
         }
-        Ok(data)
+        Err(EcError::DeviceError(format!(
+            "MAC 0x{:04X} response is for a different command: {:02X?}",
+            subcmd, data
+        )))
     }
 
     /// Authenticate the battery using SHA-1 HMAC challenge-response
