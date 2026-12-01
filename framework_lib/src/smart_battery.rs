@@ -75,6 +75,11 @@ pub struct BatteryData {
     pub lifetime4: Vec<u8>,
     pub lifetime5: Vec<u8>,
     pub firmware_version: Vec<u8>, // MAC 0x0002 response (up to 14 bytes)
+    pub charging_status: Vec<u8>,
+    pub gauging_status: Vec<u8>,
+    pub da_status1: Vec<u8>,
+    pub da_status2: Vec<u8>,
+    pub cb_status: Vec<u8>,
 }
 
 impl BatteryData {
@@ -157,6 +162,15 @@ impl BatteryData {
             "firmware_version={}",
             hex_encode(&self.firmware_version)
         )?;
+        writeln!(
+            file,
+            "charging_status={}",
+            hex_encode(&self.charging_status)
+        )?;
+        writeln!(file, "gauging_status={}", hex_encode(&self.gauging_status))?;
+        writeln!(file, "da_status1={}", hex_encode(&self.da_status1))?;
+        writeln!(file, "da_status2={}", hex_encode(&self.da_status2))?;
+        writeln!(file, "cb_status={}", hex_encode(&self.cb_status))?;
         Ok(())
     }
 
@@ -280,6 +294,11 @@ impl BatteryData {
                     "lifetime4" => data.lifetime4 = hex_decode(value),
                     "lifetime5" => data.lifetime5 = hex_decode(value),
                     "firmware_version" => data.firmware_version = hex_decode(value),
+                    "charging_status" => data.charging_status = hex_decode(value),
+                    "gauging_status" => data.gauging_status = hex_decode(value),
+                    "da_status1" => data.da_status1 = hex_decode(value),
+                    "da_status2" => data.da_status2 = hex_decode(value),
+                    "cb_status" => data.cb_status = hex_decode(value),
                     _ => {} // Ignore unknown keys for forward compatibility
                 }
             }
@@ -381,11 +400,16 @@ enum ManufReg {
     PFAlert = 0x52,
     PFStatus = 0x53,
     OperationStatus = 0x54,
+    ChargingStatus = 0x55,
+    GaugingStatus = 0x56,
     LifeTimeDataBlock1 = 0x60,
     LifeTimeDataBlock2 = 0x61,
     LifeTimeDataBlock3 = 0x62,
     LifeTimeDataBlock4 = 0x63,
     LifeTimeDataBlock5 = 0x64,
+    DAStatus1 = 0x71,
+    DAStatus2 = 0x72,
+    CBStatus = 0x76,
     Soh = 0x77,
 }
 
@@ -707,6 +731,93 @@ fn decode_pf_status(value: u32, is_r3: bool) -> Vec<&'static str> {
         flags.push("TS4 (Open Thermistor TS4)");
     }
     flags
+}
+
+/// Decode ChargingStatus bits (BQ40z50)
+/// Based on TI bq40z50-R2 (SLUUA43A) and bq40z50-R3 (SLUUBU5A) datasheets
+/// R3 inserted SU at bit 13, which shifts the bits above it by one.
+fn decode_charging_status(value: u32, is_r3: bool) -> Vec<&'static str> {
+    let mut flags = Vec::new();
+    // Temperature range flags
+    let bits = [
+        (0, "UT (Under-Temperature)"),
+        (1, "LT (Low Temperature)"),
+        (2, "STL (Standard Temperature Low)"),
+        (3, "RT (Recommended Temperature)"),
+        (4, "STH (Standard Temperature High)"),
+        (5, "HT (High Temperature)"),
+        (6, "OT (Over-Temperature)"),
+        (8, "PV (Precharge Voltage Region)"),
+        (9, "LV (Low Voltage Region)"),
+        (10, "MV (Mid Voltage Region)"),
+        (11, "HV (High Voltage Region)"),
+        (12, "IN (Charge Inhibit)"),
+    ];
+    let upper: &[(u32, &str)] = if is_r3 {
+        &[
+            (13, "SU (Charge Suspend)"),
+            (14, "MCHG (Maintenance Charge)"),
+            (15, "VCT (Charge Termination)"),
+            (16, "CCR (Charging Current Rate of Change)"),
+            (17, "CVR (Charging Voltage Rate of Change)"),
+            (18, "CCC (Charging Loss Compensation)"),
+            (19, "NCT (Near Charge Termination)"),
+            (20, "ERM (Elevated RSOC Mode)"),
+            (21, "ERETM (Elevated RSOC and Temperature Mode)"),
+        ]
+    } else {
+        &[
+            (13, "MCHG (Maintenance Charge)"),
+            (14, "VCT (Charge Termination)"),
+            (15, "CCR (Charging Current Rate of Change)"),
+            (16, "CVR (Charging Voltage Rate of Change)"),
+            (17, "CCC (Charging Loss Compensation)"),
+        ]
+    };
+    for (bit, name) in bits.iter().chain(upper.iter()) {
+        if value & (1 << bit) != 0 {
+            flags.push(*name);
+        }
+    }
+    flags
+}
+
+/// Decode GaugingStatus bits (BQ40z50), same on R2 and R3
+fn decode_gauging_status(value: u32) -> Vec<&'static str> {
+    let bits = [
+        (0, "FD (Fully Discharged)"),
+        (1, "FC (Fully Charged)"),
+        (2, "TD (Terminate Discharge)"),
+        (3, "TC (Terminate Charge)"),
+        (4, "BAL_EN (Cell Balancing Possible)"),
+        (5, "EDV (End-of-Discharge Voltage Reached)"),
+        (6, "DSG (Charging Not Detected)"),
+        (7, "CF (Condition Cycle Needed)"),
+        (8, "REST (OCV Reading Taken)"),
+        (10, "R_DIS (Resistance Updates Disabled)"),
+        (11, "VOK (Voltages OK for QMax Update)"),
+        (12, "QEN (Impedance Track Enabled)"),
+        (13, "SLPQMax (OCV Update in Sleep)"),
+        (15, "NSFM (Negative Ra Scale Factor)"),
+        (16, "VDQ (Discharge Qualified for Learning)"),
+        (17, "QMax (Toggles on QMax Update)"),
+        (18, "RX (Toggles on Resistance Update)"),
+        (19, "LDMD (Constant Power Load Mode)"),
+        (20, "OCVFR (OCV in Flat Region)"),
+    ];
+    bits.iter()
+        .filter(|(bit, _)| value & (1 << bit) != 0)
+        .map(|(_, name)| *name)
+        .collect()
+}
+
+/// Combine up to 4 little endian bytes into a u32
+fn le_u32(bytes: &[u8]) -> u32 {
+    bytes
+        .iter()
+        .take(4)
+        .enumerate()
+        .fold(0, |acc, (i, b)| acc | (*b as u32) << (i * 8))
 }
 
 /// Decode BatteryStatus register bits (SBS spec)
@@ -1266,6 +1377,14 @@ impl SmartBattery {
         data.lifetime3 = self.mac_block(ec, ManufReg::LifeTimeDataBlock3 as u16, 16)?;
         data.lifetime4 = self.mac_block(ec, ManufReg::LifeTimeDataBlock4 as u16, 32)?;
         data.lifetime5 = self.mac_block(ec, ManufReg::LifeTimeDataBlock5 as u16, 32)?;
+        // 2 bytes on R2, 3 bytes on R3
+        data.charging_status = self.mac_block(ec, ManufReg::ChargingStatus as u16, 3)?;
+        data.gauging_status = self.mac_block(ec, ManufReg::GaugingStatus as u16, 3)?;
+        data.da_status1 = self.mac_bytes(ec, ManufReg::DAStatus1 as u16, 32)?;
+        // 14 bytes on R2, 16 on R3, newer firmware may return more
+        data.da_status2 = self.mac_block(ec, ManufReg::DAStatus2 as u16, 32)?;
+        // 8 bytes on R2, 19 on R3
+        data.cb_status = self.mac_block(ec, ManufReg::CBStatus as u16, 32)?;
         Ok(())
     }
 
@@ -1570,6 +1689,79 @@ pub fn display_battery_data(data: &BatteryData) {
             data.pf_status,
             decode_pf_status(data.pf_status, r3),
         );
+
+        if !data.charging_status.is_empty() {
+            let value = le_u32(&data.charging_status);
+            println!("Charging Status: 0x{:06X}", value);
+            for flag in decode_charging_status(value, r3) {
+                println!("  - {}", flag);
+            }
+        }
+        if !data.gauging_status.is_empty() {
+            let value = le_u32(&data.gauging_status);
+            println!("Gauging Status: 0x{:06X}", value);
+            for flag in decode_gauging_status(value) {
+                println!("  - {}", flag);
+            }
+        }
+
+        if data.da_status1.len() >= 32 {
+            let da = &data.da_status1;
+            let word = |i: usize| u16::from_le_bytes([da[i * 2], da[i * 2 + 1]]);
+            println!("Cell Measurements:");
+            for cell in 0..4 {
+                // Current in mA and power in cW, both signed
+                println!(
+                    "  Cell {}: {}.{:03}V {:>7.3}A {:>7.2}W",
+                    cell + 1,
+                    word(cell) / 1000,
+                    word(cell) % 1000,
+                    word(6 + cell) as i16 as f32 / 1000.0,
+                    word(10 + cell) as i16 as f32 / 100.0
+                );
+            }
+            println!("  BAT Pin:  {}.{:03}V", word(4) / 1000, word(4) % 1000);
+            println!("  PACK Pin: {}.{:03}V", word(5) / 1000, word(5) % 1000);
+            println!(
+                "  Power:    {:.2}W (avg {:.2}W)",
+                word(14) as i16 as f32 / 100.0,
+                word(15) as i16 as f32 / 100.0
+            );
+        }
+
+        if data.da_status2.len() >= 14 {
+            let da = &data.da_status2;
+            // R3 adds Gauging temperature at the end
+            let names = [
+                "Internal", "TS1", "TS2", "TS3", "TS4", "Cell", "FET", "Gauging",
+            ];
+            println!("Temperatures:");
+            for (i, name) in names.iter().enumerate().take(da.len() / 2) {
+                let temp_c = u16::from_le_bytes([da[i * 2], da[i * 2 + 1]]) as f32 / 10.0 - 273.15;
+                // Unused thermistor inputs read out of range
+                if (-40.0..=125.0).contains(&temp_c) {
+                    println!("  {:<10}{:.1}C", format!("{}:", name), temp_c);
+                } else {
+                    println!("  {:<10}(not connected)", format!("{}:", name));
+                }
+            }
+        }
+
+        if data.cb_status.len() >= 8 {
+            let cb = &data.cb_status;
+            println!("Cell Balancing:");
+            for cell in 0..4 {
+                let secs = u16::from_le_bytes([cb[cell * 2], cb[cell * 2 + 1]]);
+                // R3 has a status byte with the balancing circuits that are active
+                let active = cb.len() >= 19 && cb[18] & (1 << cell) != 0;
+                println!(
+                    "  Cell {} Time: {}s{}",
+                    cell + 1,
+                    secs,
+                    if active { " (active)" } else { "" }
+                );
+            }
+        }
 
         if data.lifetime1.len() >= 32 {
             let lt1 = &data.lifetime1;
@@ -2164,11 +2356,37 @@ mod tests {
     }
 
     #[test]
+    fn test_status_decoders() {
+        // 3 byte ChargingStatus as read from an R3 pack
+        let charging = le_u32(&hex_decode("040400"));
+        assert_eq!(charging, 0x000404);
+        assert_eq!(
+            decode_charging_status(charging, true),
+            ["STL (Standard Temperature Low)", "MV (Mid Voltage Region)"]
+        );
+        // R3 inserted SU at bit 13, shifting the bits above it
+        assert_eq!(
+            decode_charging_status(1 << 13, true),
+            ["SU (Charge Suspend)"]
+        );
+        assert_eq!(
+            decode_charging_status(1 << 13, false),
+            ["MCHG (Maintenance Charge)"]
+        );
+
+        let gauging = le_u32(&hex_decode("401909"));
+        assert_eq!(gauging, 0x091940);
+        assert!(decode_gauging_status(gauging).contains(&"QEN (Impedance Track Enabled)"));
+        assert!(!decode_gauging_status(gauging).contains(&"FC (Fully Charged)"));
+    }
+
+    #[test]
     fn test_optional_fields_roundtrip() {
         let data = BatteryData {
             max_error: Some(1),
             max_turbo_power: Some(0xD3A8),
             manufacturer_info: "FRANDBAT".to_string(),
+            charging_status: vec![0x04, 0x04, 0x00],
             ..Default::default()
         };
         let path = std::env::temp_dir().join("framework_battery_optional_roundtrip.txt");
@@ -2179,6 +2397,7 @@ mod tests {
         assert_eq!(read.max_error, Some(1));
         assert_eq!(read.max_turbo_power, Some(0xD3A8));
         assert_eq!(read.manufacturer_info, "FRANDBAT");
+        assert_eq!(read.charging_status, [0x04, 0x04, 0x00]);
         // Missing from the dump, e.g. an older one, stays None
         assert_eq!(read.run_time_to_empty, None);
     }
