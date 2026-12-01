@@ -1066,9 +1066,28 @@ impl SmartBattery {
         }
     }
 
+    /// Unseal and check that the gauge actually left SEALED mode.
+    /// The gauge doesn't report a wrong key, it just stays sealed.
     fn unseal(&self, ec: &CrosEc, key1: u16, key2: u16) -> EcResult<()> {
-        self.smbus_write_block(ec, 0x00, &key2.to_le_bytes())?;
-        self.smbus_write_block(ec, 0x00, &key1.to_le_bytes())
+        // The EC writes its own commands to ManufacturerAccess, which can
+        // land between the two key words. So try a second time.
+        const ATTEMPTS: usize = 2;
+        for _ in 0..ATTEMPTS {
+            self.smbus_write_block(ec, 0x00, &key2.to_le_bytes())?;
+            self.smbus_write_block(ec, 0x00, &key1.to_le_bytes())?;
+            thread::sleep(Duration::from_millis(100));
+
+            // OperationStatus bits 8-9: 11 = SEALED
+            let status = self.mac_u32(ec, ManufReg::OperationStatus as u16)?;
+            if (status >> 8) & 0x03 != 0x03 {
+                return Ok(());
+            }
+        }
+        Err(EcError::DeviceError(
+            "Battery is still sealed after sending the unseal key. Check the key: \
+             the lower 16 bits are sent first, e.g. 36720414 sends 0x0414 then 0x3672"
+                .to_string(),
+        ))
     }
 
     fn seal(&self, ec: &CrosEc) -> EcResult<()> {
