@@ -2289,14 +2289,28 @@ pub fn display_battery_data(data: &BatteryData) {
         }
 
         if let Some(hours) = lifetime_temp_soc_hours(data) {
+            // Thresholds are only known when unsealed
+            let labels: [String; 7] = match temp_range_thresholds(data) {
+                Some((t, _)) => core::array::from_fn(|i| {
+                    let range = match i {
+                        0 => format!("<{:.0}C", t[0]),
+                        6 => format!(">{:.0}C", t[5]),
+                        _ if t[i - 1] >= t[i] => "unused".to_string(),
+                        _ => format!("{:.0}-{:.0}C", t[i - 1], t[i]),
+                    };
+                    format!("{:<4}{:>7}", TEMP_RANGES[i], range)
+                }),
+                None => TEMP_RANGES.map(|name| format!("{:<4}", name)),
+            };
+            let width = labels[0].len();
             println!("Time in Temperature and Charge Ranges (hours):");
-            print!("  RSOC");
+            print!("  {:<width$}", "RSOC");
             for soc in SOC_RANGES {
                 print!("{:>8}", soc);
             }
             println!();
-            for (temp, row) in TEMP_RANGES.iter().zip(hours.iter()) {
-                print!("  {:<4}", temp);
+            for (label, row) in labels.iter().zip(hours.iter()) {
+                print!("  {}", label);
                 for h in row {
                     print!("{:>8.1}", h);
                 }
