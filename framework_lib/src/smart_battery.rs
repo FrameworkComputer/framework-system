@@ -86,6 +86,8 @@ pub struct BatteryData {
     pub gauge_status3: Vec<u8>,
     /// LifeTime Data Blocks 6-12 (R3+): Time in each RSOC range, one block per temperature range
     pub lifetime_temp_soc: [Vec<u8>; 7],
+    /// Charge temperature ranges from data flash, only available when unsealed
+    pub temp_ranges: Vec<u8>,
 }
 
 impl BatteryData {
@@ -177,6 +179,7 @@ impl BatteryData {
         writeln!(file, "da_status1={}", hex_encode(&self.da_status1))?;
         writeln!(file, "da_status2={}", hex_encode(&self.da_status2))?;
         writeln!(file, "cb_status={}", hex_encode(&self.cb_status))?;
+        writeln!(file, "temp_ranges={}", hex_encode(&self.temp_ranges))?;
         writeln!(file, "gauge_status1={}", hex_encode(&self.gauge_status1))?;
         writeln!(file, "gauge_status2={}", hex_encode(&self.gauge_status2))?;
         writeln!(file, "gauge_status3={}", hex_encode(&self.gauge_status3))?;
@@ -311,6 +314,7 @@ impl BatteryData {
                     "da_status1" => data.da_status1 = hex_decode(value),
                     "da_status2" => data.da_status2 = hex_decode(value),
                     "cb_status" => data.cb_status = hex_decode(value),
+                    "temp_ranges" => data.temp_ranges = hex_decode(value),
                     "gauge_status1" => data.gauge_status1 = hex_decode(value),
                     "gauge_status2" => data.gauge_status2 = hex_decode(value),
                     "gauge_status3" => data.gauge_status3 = hex_decode(value),
@@ -1125,13 +1129,33 @@ impl SmartBattery {
     /// FUEL_GAUGE_FLAG_MFGACC), so the response can belong to the EC's command
     /// if it was sent in between ours. In that case try again.
     fn mac_read(&self, ec: &CrosEc, subcmd: u16, max_len: u16) -> EcResult<Vec<u8>> {
+        self.mac_request(ec, subcmd, max_len, false)
+    }
+
+    /// Send `subcmd` and read the response from ManufacturerBlockAccess (0x44).
+    /// With `block_write` the command is sent as an SMBus block write to 0x44,
+    /// otherwise as a word write to ManufacturerAccess (0x00).
+    fn mac_request(
+        &self,
+        ec: &CrosEc,
+        subcmd: u16,
+        max_len: u16,
+        block_write: bool,
+    ) -> EcResult<Vec<u8>> {
         const ATTEMPTS: usize = 3;
         // Sub-command plus up to 32 bytes of data. Always read the maximum,
         // because a response to another command can be longer than ours.
         const MAC_MAX_LEN: u16 = 34;
         let mut data = Vec::new();
         for _ in 0..ATTEMPTS {
-            self.smbus_write_block(ec, 0x00, &subcmd.to_le_bytes())?;
+            if block_write {
+                // Byte count, then the command. Must not send more than the
+                // command, any further bytes would be written to data flash.
+                let [lo, hi] = subcmd.to_le_bytes();
+                self.smbus_write_block(ec, 0x44, &[2, lo, hi])?;
+            } else {
+                self.smbus_write_block(ec, 0x00, &subcmd.to_le_bytes())?;
+            }
             data = self.read_block(ec, 0x44, MAC_MAX_LEN)?;
             if data.get(..2) != Some(&subcmd.to_le_bytes()[..]) {
                 continue;
@@ -1150,6 +1174,23 @@ impl SmartBattery {
             "MAC 0x{:04X} response is for a different command: {:02X?}",
             subcmd, data
         )))
+    }
+
+    /// Read `len` bytes of data flash starting at `addr` (0x4000-0x5FFF).
+    /// Only works while unsealed (or in DF Read Only mode, which our packs don't use).
+    /// The response starts with the address, followed by 32 bytes of data flash.
+    fn df_read(&self, ec: &CrosEc, addr: u16, len: u16) -> EcResult<Vec<u8>> {
+        let data = self.mac_request(ec, addr, 34, true)?;
+        let data = &data[2..];
+        if data.len() < len as usize {
+            return Err(EcError::DeviceError(format!(
+                "Expected {} bytes but got {} from data flash 0x{:04X}",
+                len,
+                data.len(),
+                addr
+            )));
+        }
+        Ok(data[..len as usize].to_vec())
     }
 
     /// Read a ManufacturerAccess block command, returning up to `max_len`
@@ -1394,6 +1435,11 @@ impl SmartBattery {
 
             // Always re-seal, even if one of the reads fails
             let result = self.read_mac_status(ec, &mut data);
+            if result.is_ok() {
+                if let Err(err) = self.read_temp_ranges(ec, &mut data) {
+                    error!("Failed to read temperature ranges: {:?}", err);
+                }
+            }
             finish_unsealed(result, self.seal(ec))?;
         } else if let Err(err) = self.read_mac_status(ec, &mut data) {
             // Accessible in SEALED mode on our packs, but don't fail if one doesn't allow it
@@ -1401,6 +1447,22 @@ impl SmartBattery {
         }
 
         Ok(data)
+    }
+
+    /// Read the charge temperature ranges from data flash. Needs unsealing.
+    /// The data flash layout differs between gauge revisions, which we tell
+    /// apart by the DAStatus2 length (R2: 14, R3: 16, R4: 24 bytes).
+    fn read_temp_ranges(&self, ec: &CrosEc, data: &mut BatteryData) -> EcResult<()> {
+        let (addr, len) = match data.da_status2.len() {
+            // T1, T2, T5, T6, T3, T4, Hysteresis
+            16 => (0x4DC2, 14),
+            // T1, T2, T5, T6, T3, T4, Hysteresis T1, T2, T5, T6, T3, T4
+            24.. => (0x4F03, 24),
+            // R2 uses different units, not supported
+            _ => return Ok(()),
+        };
+        data.temp_ranges = self.df_read(ec, addr, len)?;
+        Ok(())
     }
 
     /// Read status and lifetime data through ManufacturerBlockAccess
@@ -1535,9 +1597,28 @@ fn decode_lstatus(lstatus: u8) -> Vec<&'static str> {
     flags
 }
 
-/// Charge temperature ranges of LifeTime Data Blocks 6-12.
-/// The temperature thresholds are configured in data flash, which we can't read while sealed.
+/// Charge temperature ranges of LifeTime Data Blocks 6-12 and ChargingStatus.
+/// The temperature thresholds are configured in data flash, which we can only read while unsealed.
 const TEMP_RANGES: [&str; 7] = ["UT", "LT", "STL", "RT", "STH", "HT", "OT"];
+
+/// Charge temperature range thresholds from data flash, in C.
+/// Returns the thresholds in ascending order (T1, T2, T5, T6, T3, T4),
+/// which separate the TEMP_RANGES, and the hysteresis: one value on R3,
+/// one per threshold on R4 (in the same order).
+fn temp_range_thresholds(data: &BatteryData) -> Option<([f32; 6], Vec<f32>)> {
+    let tr = &data.temp_ranges;
+    // I2 values in 0.1K, hysteresis in 0.1K
+    let value = |i: usize| i16::from_le_bytes([tr[i * 2], tr[i * 2 + 1]]) as f32 / 10.0;
+    let hysteresis_count = match tr.len() {
+        14 => 1,
+        24 => 6,
+        _ => return None,
+    };
+    // TI's defaults use 2732 for 0C, e.g. T2 = 2852 is 12C
+    let thresholds = core::array::from_fn(|i| value(i) - 273.2);
+    let hysteresis = (6..6 + hysteresis_count).map(value).collect();
+    Some((thresholds, hysteresis))
+}
 /// RSOC ranges in each of LifeTime Data Blocks 6-12, the first one is configurable
 const SOC_RANGES: [&str; 8] = [
     ">=95%", ">=90%", ">=80%", ">=60%", ">=40%", ">=20%", ">=10%", ">=0%",
@@ -1818,6 +1899,25 @@ pub fn display_battery_data(data: &BatteryData) {
             for flag in decode_charging_status(value, r3) {
                 println!("  - {}", flag);
             }
+        }
+        if let Some((thresholds, hysteresis)) = temp_range_thresholds(data) {
+            println!("Charge Temperature Ranges:");
+            println!("  {:<4}< {:.1}C", TEMP_RANGES[0], thresholds[0]);
+            for (i, name) in TEMP_RANGES[1..6].iter().enumerate() {
+                println!(
+                    "  {:<4}{:.1}C - {:.1}C",
+                    name,
+                    thresholds[i],
+                    thresholds[i + 1]
+                );
+            }
+            println!("  {:<4}> {:.1}C", TEMP_RANGES[6], thresholds[5]);
+            let hysteresis = hysteresis
+                .iter()
+                .map(|h| format!("{:.1}C", h))
+                .collect::<Vec<_>>()
+                .join(" / ");
+            println!("  Hysteresis: {}", hysteresis);
         }
         if !data.gauging_status.is_empty() {
             let value = le_u32(&data.gauging_status);
@@ -2908,12 +3008,40 @@ mod tests {
     }
 
     #[test]
+    fn test_temp_range_thresholds() {
+        let encode =
+            |values: &[i16]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+        // R4 data flash defaults: T1, T2, T5, T6, T3, T4 and hysteresis per threshold
+        let data = BatteryData {
+            temp_ranges: encode(&[2732, 2852, 2932, 2982, 3032, 3282, 10, 10, 10, 10, 10, 20]),
+            ..Default::default()
+        };
+        let (thresholds, hysteresis) = temp_range_thresholds(&data).unwrap();
+        let expected = [0.0, 12.0, 20.0, 25.0, 30.0, 55.0];
+        for (t, e) in thresholds.iter().zip(expected) {
+            assert!((t - e).abs() < 0.01, "{} != {}", t, e);
+        }
+        assert_eq!(hysteresis, [1.0, 1.0, 1.0, 1.0, 1.0, 2.0]);
+
+        // R3 has a single hysteresis
+        let data = BatteryData {
+            temp_ranges: encode(&[2732, 2852, 2932, 2982, 3032, 3282, 10]),
+            ..Default::default()
+        };
+        assert_eq!(temp_range_thresholds(&data).unwrap().1, [1.0]);
+
+        // Not read (sealed) or unknown layout
+        assert!(temp_range_thresholds(&BatteryData::default()).is_none());
+    }
+
+    #[test]
     fn test_optional_fields_roundtrip() {
         let data = BatteryData {
             max_error: Some(1),
             max_turbo_power: Some(0xD3A8),
             manufacturer_info: "FRANDBAT".to_string(),
             charging_status: vec![0x04, 0x04, 0x00],
+            temp_ranges: vec![0xAC, 0x0A, 0x0A, 0x00],
             ..Default::default()
         };
         let path = std::env::temp_dir().join("framework_battery_optional_roundtrip.txt");
@@ -2925,6 +3053,7 @@ mod tests {
         assert_eq!(read.max_turbo_power, Some(0xD3A8));
         assert_eq!(read.manufacturer_info, "FRANDBAT");
         assert_eq!(read.charging_status, [0x04, 0x04, 0x00]);
+        assert_eq!(read.temp_ranges, [0xAC, 0x0A, 0x0A, 0x00]);
         // Missing from the dump, e.g. an older one, stays None
         assert_eq!(read.run_time_to_empty, None);
     }
