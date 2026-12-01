@@ -34,42 +34,157 @@ Keyboard backlight: 0%
 
 Get smart battery information by talking to the battery directly through SMBUS.
 
-Allows unsealing the battery and reading privileged registers - this needs the
-secret key and is not available to end-users. Implemented for Framework
-internal analysis of RMA units.
+Most of the data, including safety and permanent failure status and lifetime
+data, is readable without unsealing the battery.
+Unsealing needs a secret key that is not available to end-users. It is
+implemented for Framework internal analysis of RMA units.
 End-users, please press enter to skip unseal key.
 
 ```
 > sudo framework_tool --smartbattery
 Enter unseal key in hex (e.g. 04143672), or press enter to skip:
-Device Name:   FRANEDA
-Manuf Name:    ATC
-Serial Num:    0188
-Manuf Date:    2025-11-27
+Device Name:   FRANDBAT01
+Manuf Name:    NVT
+Serial Num:    03CD
+Manuf Date:    2025-08-28
 Chemistry:     LION
-FW Version:    Device=0x0045 FW=09.03 Build=0x4900
+Manuf Info:    FRANDBATA153430BG2
+SBS Version:   1.1 with PEC (Rev 1)
+FW Version:    Device=0x4500 FW=03.09 Build=0x0049
 Mode:          0x6001
-Temperature:   32.6C
-Voltage:       17.719V
-  Cell 1:      4.430V
-  Cell 2:      4.429V
-  Cell 3:      4.431V
-  Cell 4:      4.428V
-Current:       0.000A (avg 0.000A)
-Charge:        98% (4776 / 4920 mAh)
-Design:        4640mAh @ 15.640V
-Bat Status:    0x00E0 [FC (Fully Charged), DSG (Discharging), INIT (Initialization)]
-Cycle Count:   76
+Temperature:   35.6C
+Voltage:       15.824V
+  Cell 1:      3.952V
+  Cell 2:      3.958V
+  Cell 3:      3.959V
+  Cell 4:      3.955V
+Current:       -1.224A (avg -1.021A)
+Time to Empty: 223min (avg 231min)
+Charge:        68% (3936 / 5821 mAh)
+Design:        5491mAh @ 15.480V
+Health:        100% of design capacity
+Max Error:     1%
+Alarms:        Below 549mAh or 10min
+Trip Points:   Discharge 150mAh, Charge 175mAh
+Bat Status:    0x00C0 [DSG (Discharging), INIT (Initialization)]
+Cycle Count:   15
+Turbo:
+  Max Power (10ms):       113.06W
+  Sustained Power (10s):  82.57W
+  Max Current:            7.687A
+  Sustained Current:      5.491A
+  Pack Resistance:        30mOhm
+  System Resistance:      0mOhm
+  Min System Voltage:     12.000V
+StateOfHealth: 5735mAh, 88.11Wh
+Operation Status: 0x00000387
+  - PRES (System Present Low)
+  - DSG (Discharge FET On)
+  - CHG (Charge FET On)
+  - BTP_INT (Battery Trip Point)
+  - SEC=Sealed
+Safety Alert: (OK)
+Safety Status: (OK)
+PF Alert: (OK)
+PF Status: (OK)
+Charging Status: 0x000404
+  - STL (Standard Temperature Low)
+  - MV (Mid Voltage Region)
+Gauging Status: 0x091940
+  - DSG (Charging Not Detected)
+  - REST (OCV Reading Taken)
+  - VOK (Voltages OK for QMax Update)
+  - QEN (Impedance Track Enabled)
+  - VDQ (Discharge Qualified for Learning)
+  - LDMD (Constant Power Load Mode)
+Cell Measurements:
+  Cell 1: 3.976V  -0.802A   -3.19W
+  Cell 2: 3.981V  -0.716A   -2.85W
+  Cell 3: 3.975V  -0.863A   -3.43W
+  Cell 4: 3.976V  -0.868A   -3.45W
+  BAT Pin:  15.892V
+  PACK Pin: 15.894V
+  Power:    -12.98W (avg -16.19W)
+Temperatures:
+  Internal: 37.1C
+  TS1:      35.6C
+  TS2:      36.4C
+  TS3:      (not connected)
+  TS4:      (not connected)
+  Cell:     35.6C
+  FET:      36.4C
+  Gauging:  35.6C
+Uncompensated Cell Voltages:
+  Cell 1: 3.976V
+  Cell 2: 3.982V
+  Cell 3: 3.983V
+  Cell 4: 3.978V
+Cell Balancing:
+  Cell 1 Time: 0s
+  Cell 2 Time: 4960s
+  Cell 3 Time: 2480s
+  Cell 4 Time: 2480s
+LifeTime1:
+  Cell 1 Max Voltage: 4465mV
+         Min Voltage: 2776mV
+  Cell 2 Max Voltage: 4465mV
+         Min Voltage: 2773mV
+  Cell 3 Max Voltage: 4471mV
+         Min Voltage: 2816mV
+  Cell 4 Max Voltage: 4466mV
+         Min Voltage: 2884mV
+  Max Delta Cell Voltage: 279mV
+  Max Charge Current:     5.47A
+  Max Discharge Current:  6.42A
+  Max Avg Dsg Current:    3.89A
+  Max Avg Dsg Power:      59.29W
+  Max Temp Cell:          50C
+  Min Temp Cell:          22C
+  Max Delta Cell Temp:    0C
+  Max Temp Int Sensor:    57C
+  Min Temp Int Sensor:    22C
+  Max Temp FET:           56C
+LifeTime2:
+  No. of Shutdowns:       5
+  No. of Partial Resets:  0
+  No. of Full Resets:     5
+  No. of WDT Resets:      0
+  CB Time Cell 1:         50522s (14.0h)
+  CB Time Cell 2:         69432s (19.3h)
+  CB Time Cell 3:         71064s (19.7h)
+  CB Time Cell 4:         41989s (11.7h)
+LifeTime3:
+  Total FW Runtime:       16845928s (4679.4h / 195.0d)
+LifeTime4:
+  Cell Over-Voltage:        0 (last @ cycle 0)
+  Cell Under-Voltage:       3 (last @ cycle 9)
+  Over-Current Discharge 1: 0 (last @ cycle 0)
+  Over-Current Discharge 2: 0 (last @ cycle 0)
+  Over-Current Charge 1:    0 (last @ cycle 0)
+  Over-Current Charge 2:    0 (last @ cycle 0)
+  Overload in Discharge:    0 (last @ cycle 0)
+  Short-Circuit Discharge:  0 (last @ cycle 0)
+LifeTime5:
+  Short-Circuit Charge:     0 (last @ cycle 0)
+  Over-Temp Charge:         0 (last @ cycle 0)
+  Over-Temp Discharge:      0 (last @ cycle 0)
+  Over-Temp FET:            0 (last @ cycle 0)
+  Valid Charge Terminations:16 (last @ cycle 13)
+  QMax Updates:             14 (last @ cycle 13)
+  Resistance Updates:       353 (last @ cycle 14)
+  Ra Disable:               5 (last @ cycle 9)
 
 === Battery Health Analysis ===
 
-Status: HEALTHY
-  No issues detected. Battery is operating normally.
+Status: GOOD (with notes)
+  Note: Historical cell imbalance: 279mV max delta recorded
 
 Summary:
-  Cycle count: 76
-  Capacity: 4920 / 4640 mAh (106%)
-  Current cell balance: 3mV spread
+  Cycle count: 15
+  Capacity: 5821 / 5491 mAh (106%)
+  State of Health: 5735mAh (88.11Wh)
+  Current cell balance: 7mV spread
+  Cell balancing time: 14.0h / 19.3h / 19.7h / 11.7h
 ```
 
 ## PD
