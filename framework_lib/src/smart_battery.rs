@@ -80,6 +80,12 @@ pub struct BatteryData {
     pub da_status1: Vec<u8>,
     pub da_status2: Vec<u8>,
     pub cb_status: Vec<u8>,
+    // Impedance Track data, empty if the gauge doesn't support it
+    pub gauge_status1: Vec<u8>,
+    pub gauge_status2: Vec<u8>,
+    pub gauge_status3: Vec<u8>,
+    /// LifeTime Data Blocks 6-12 (R3+): Time in each RSOC range, one block per temperature range
+    pub lifetime_temp_soc: [Vec<u8>; 7],
 }
 
 impl BatteryData {
@@ -171,6 +177,12 @@ impl BatteryData {
         writeln!(file, "da_status1={}", hex_encode(&self.da_status1))?;
         writeln!(file, "da_status2={}", hex_encode(&self.da_status2))?;
         writeln!(file, "cb_status={}", hex_encode(&self.cb_status))?;
+        writeln!(file, "gauge_status1={}", hex_encode(&self.gauge_status1))?;
+        writeln!(file, "gauge_status2={}", hex_encode(&self.gauge_status2))?;
+        writeln!(file, "gauge_status3={}", hex_encode(&self.gauge_status3))?;
+        for (i, block) in self.lifetime_temp_soc.iter().enumerate() {
+            writeln!(file, "lifetime{}={}", i + 6, hex_encode(block))?;
+        }
         Ok(())
     }
 
@@ -299,7 +311,18 @@ impl BatteryData {
                     "da_status1" => data.da_status1 = hex_decode(value),
                     "da_status2" => data.da_status2 = hex_decode(value),
                     "cb_status" => data.cb_status = hex_decode(value),
-                    _ => {} // Ignore unknown keys for forward compatibility
+                    "gauge_status1" => data.gauge_status1 = hex_decode(value),
+                    "gauge_status2" => data.gauge_status2 = hex_decode(value),
+                    "gauge_status3" => data.gauge_status3 = hex_decode(value),
+                    _ => {
+                        // lifetime6 to lifetime12, ignore other unknown keys for forward compatibility
+                        let block = key
+                            .strip_prefix("lifetime")
+                            .and_then(|n| n.parse::<usize>().ok());
+                        if let Some(n @ 6..=12) = block {
+                            data.lifetime_temp_soc[n - 6] = hex_decode(value);
+                        }
+                    }
                 }
             }
         }
@@ -407,8 +430,12 @@ enum ManufReg {
     LifeTimeDataBlock3 = 0x62,
     LifeTimeDataBlock4 = 0x63,
     LifeTimeDataBlock5 = 0x64,
+    LifeTimeDataBlock6 = 0x65,
     DAStatus1 = 0x71,
     DAStatus2 = 0x72,
+    GaugeStatus1 = 0x73,
+    GaugeStatus2 = 0x74,
+    GaugeStatus3 = 0x75,
     CBStatus = 0x76,
     Soh = 0x77,
 }
@@ -1397,6 +1424,22 @@ impl SmartBattery {
         data.da_status2 = self.mac_block(ec, ManufReg::DAStatus2 as u16, 32)?;
         // 8 bytes on R2, 19 on R3
         data.cb_status = self.mac_block(ec, ManufReg::CBStatus as u16, 32)?;
+
+        // Not on every firmware revision, so don't fail without them
+        data.gauge_status1 = self
+            .mac_block(ec, ManufReg::GaugeStatus1 as u16, 32)
+            .unwrap_or_default();
+        data.gauge_status2 = self
+            .mac_block(ec, ManufReg::GaugeStatus2 as u16, 32)
+            .unwrap_or_default();
+        // 24 bytes on R3, 32 on R4
+        data.gauge_status3 = self
+            .mac_block(ec, ManufReg::GaugeStatus3 as u16, 32)
+            .unwrap_or_default();
+        for (i, block) in data.lifetime_temp_soc.iter_mut().enumerate() {
+            let subcmd = ManufReg::LifeTimeDataBlock6 as u16 + i as u16;
+            *block = self.mac_block(ec, subcmd, 32).unwrap_or_default();
+        }
         Ok(())
     }
 
@@ -1446,6 +1489,73 @@ fn lifetime2_cb_hours(lt2: &[u8]) -> Option<[f64; 4]> {
         }
         _ => None,
     }
+}
+
+fn le_u16_at(bytes: &[u8], i: usize) -> u16 {
+    u16::from_le_bytes([bytes[i], bytes[i + 1]])
+}
+
+/// QMax (chemical capacity) of each cell in mAh, from GaugeStatus3
+fn gauge_qmax(data: &BatteryData) -> Option<[u16; 4]> {
+    let gs3 = &data.gauge_status3;
+    (gs3.len() >= 8).then(|| [0, 1, 2, 3].map(|cell| le_u16_at(gs3, cell * 2)))
+}
+
+/// Last temperature compensated resistance of each cell in mOhm, from GaugeStatus1.
+/// The gauge reports it in 2^-10 Ohm units.
+fn gauge_cell_resistance(data: &BatteryData) -> Option<[f32; 4]> {
+    let gs1 = &data.gauge_status1;
+    (gs1.len() >= 32)
+        .then(|| [0, 1, 2, 3].map(|cell| le_u16_at(gs1, 24 + cell * 2) as f32 * 1000.0 / 1024.0))
+}
+
+/// Learned status of the resistance table (LStatus) from GaugeStatus2
+fn gauge_lstatus(data: &BatteryData) -> Option<u8> {
+    (data.gauge_status2.len() >= 2).then(|| data.gauge_status2[1])
+}
+
+fn decode_lstatus(lstatus: u8) -> Vec<&'static str> {
+    let mut flags = Vec::new();
+    // CF1, CF0: QMax learning status
+    match lstatus & 0x03 {
+        0 => {}
+        1 => flags.push("QMax updated in learning cycle"),
+        _ => flags.push("QMax and Ra updated in learning cycle"),
+    }
+    flags.push(if lstatus & (1 << 2) != 0 {
+        "Impedance Track enabled"
+    } else {
+        "Impedance Track disabled"
+    });
+    flags.push(if lstatus & (1 << 3) != 0 {
+        "QMax updated in field"
+    } else {
+        "QMax not updated in field"
+    });
+    flags
+}
+
+/// Charge temperature ranges of LifeTime Data Blocks 6-12.
+/// The temperature thresholds are configured in data flash, which we can't read while sealed.
+const TEMP_RANGES: [&str; 7] = ["UT", "LT", "STL", "RT", "STH", "HT", "OT"];
+/// RSOC ranges in each of LifeTime Data Blocks 6-12, the first one is configurable
+const SOC_RANGES: [&str; 8] = [
+    ">=95%", ">=90%", ">=80%", ">=60%", ">=40%", ">=20%", ">=10%", ">=0%",
+];
+
+/// Time spent in each temperature and RSOC range, in hours.
+/// Each of the LifeTime Data Blocks 6-12 holds 8×u32 seconds.
+fn lifetime_temp_soc_hours(data: &BatteryData) -> Option<[[f64; 8]; 7]> {
+    if data.lifetime_temp_soc.iter().any(|block| block.len() < 32) {
+        return None;
+    }
+    Some(core::array::from_fn(|temp| {
+        let block = &data.lifetime_temp_soc[temp];
+        core::array::from_fn(|soc| {
+            let i = soc * 4;
+            u32::from_le_bytes([block[i], block[i + 1], block[i + 2], block[i + 3]]) as f64 / 3600.0
+        })
+    }))
 }
 
 /// Determine if the battery is bq40z50-R3 based on available data.
@@ -1788,6 +1898,34 @@ pub fn display_battery_data(data: &BatteryData) {
             }
         }
 
+        let qmax = gauge_qmax(data);
+        let resistance = gauge_cell_resistance(data);
+        if let Some(lstatus) = gauge_lstatus(data) {
+            println!("Impedance Track: 0x{:02X}", lstatus);
+            for flag in decode_lstatus(lstatus) {
+                println!("  - {}", flag);
+            }
+        }
+        if data.gauge_status1.len() >= 12 {
+            let gs1 = &data.gauge_status1;
+            println!(
+                "  True FCC:  {}mAh, {}.{:02}Wh (before smoothing)",
+                le_u16_at(gs1, 8),
+                le_u16_at(gs1, 10) / 100,
+                le_u16_at(gs1, 10) % 100
+            );
+        }
+        if let (Some(qmax), Some(resistance)) = (qmax, resistance) {
+            for cell in 0..4 {
+                println!(
+                    "  Cell {}: QMax {}mAh, Resistance {:.1}mOhm",
+                    cell + 1,
+                    qmax[cell],
+                    resistance[cell]
+                );
+            }
+        }
+
         if data.lifetime1.len() >= 32 {
             let lt1 = &data.lifetime1;
             println!("LifeTime1:");
@@ -2030,6 +2168,22 @@ pub fn display_battery_data(data: &BatteryData) {
                     u16::from_le_bytes([lt5[28], lt5[29]]),
                     u16::from_le_bytes([lt5[30], lt5[31]])
                 );
+            }
+        }
+
+        if let Some(hours) = lifetime_temp_soc_hours(data) {
+            println!("Time in Temperature and Charge Ranges (hours):");
+            print!("  RSOC");
+            for soc in SOC_RANGES {
+                print!("{:>8}", soc);
+            }
+            println!();
+            for (temp, row) in TEMP_RANGES.iter().zip(hours.iter()) {
+                print!("  {:<4}", temp);
+                for h in row {
+                    print!("{:>8.1}", h);
+                }
+                println!();
             }
         }
     }
@@ -2431,6 +2585,93 @@ mod tests {
         assert_eq!(read.charging_status, [0x04, 0x04, 0x00]);
         // Missing from the dump, e.g. an older one, stays None
         assert_eq!(read.run_time_to_empty, None);
+    }
+
+    // Read from a bq40z50-R4 pack (FW 03.09) while sealed
+    const GAUGE_STATUS1: &str = "A90ED1157705560933167222FB0B950BE803E803E803E8036100610062005C00";
+    const GAUGE_STATUS2: &str = "030E03030303140700005E0F360F320F5B0F13024B0308000000000000000000";
+    const GAUGE_STATUS3: &str = "F916FF161317E7165E0F360F320F5B0F13020800E8039A18600F400F400F600F";
+    const LIFETIME8: &str = "E15A200019390D00A39508004A354F00D6A0470005950B00D95F0E00A7C81900";
+
+    /// Healthy pack with all registers that the analysis looks at
+    fn healthy_data() -> BatteryData {
+        let mut data = BatteryData {
+            mode: 0x6001,
+            cycle_count: 15,
+            design_capacity: 5491,
+            full_charge_capacity: 5821,
+            rel_state_of_charge: 68,
+            battery_status: 0x00C0,
+            cell_voltage1: 3951,
+            cell_voltage2: 3956,
+            cell_voltage3: 3953,
+            cell_voltage4: 3951,
+            max_error: Some(1),
+            state_of_health: vec![0x67, 0x16, 0x6B, 0x22],
+            charging_status: vec![0x04, 0x04, 0x00],
+            gauging_status: vec![0x40, 0x19, 0x09],
+            lifetime2: hex_decode("0500050096950100CF670200AF740200B7940200"),
+            lifetime4: vec![0; 32],
+            lifetime5: hex_decode(
+                "0000000000000000000000000000000010000D000E000D0065010F0005000900",
+            ),
+            gauge_status1: hex_decode(GAUGE_STATUS1),
+            gauge_status2: hex_decode(GAUGE_STATUS2),
+            gauge_status3: hex_decode(GAUGE_STATUS3),
+            ..Default::default()
+        };
+        for block in data.lifetime_temp_soc.iter_mut() {
+            *block = vec![0; 32];
+        }
+        data.lifetime_temp_soc[2] = hex_decode(LIFETIME8);
+        data
+    }
+
+    #[test]
+    fn test_gauge_status_decode() {
+        let data = healthy_data();
+        assert_eq!(gauge_qmax(&data), Some([5881, 5887, 5907, 5863]));
+        let r = gauge_cell_resistance(&data).unwrap();
+        assert!((r[0] - 94.7).abs() < 0.1, "{}", r[0]);
+        assert!((r[3] - 89.8).abs() < 0.1, "{}", r[3]);
+        assert_eq!(gauge_lstatus(&data), Some(0x0E));
+        assert_eq!(
+            decode_lstatus(0x0E),
+            [
+                "QMax and Ra updated in learning cycle",
+                "Impedance Track enabled",
+                "QMax updated in field"
+            ]
+        );
+        assert_eq!(gauge_qmax(&BatteryData::default()), None);
+    }
+
+    #[test]
+    fn test_lifetime_temp_soc_hours() {
+        let mut data = healthy_data();
+        let hours = lifetime_temp_soc_hours(&data).unwrap();
+        // 0x00205AE1 seconds at >=95% in STL
+        assert!((hours[2][0] - 589.0).abs() < 0.1, "{}", hours[2][0]);
+        assert_eq!(hours[0], [0.0; 8]);
+
+        // R2 doesn't have them
+        data.lifetime_temp_soc[6].clear();
+        assert!(lifetime_temp_soc_hours(&data).is_none());
+    }
+
+    #[test]
+    fn test_gauge_fields_roundtrip() {
+        let data = healthy_data();
+        let path = std::env::temp_dir().join("framework_battery_gauge_roundtrip.txt");
+        data.write_to_file(&path).unwrap();
+        let read = BatteryData::read_from_file(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        assert_eq!(read.gauge_status1, data.gauge_status1);
+        assert_eq!(read.gauge_status2, data.gauge_status2);
+        assert_eq!(read.gauge_status3, data.gauge_status3);
+        assert_eq!(read.lifetime_temp_soc, data.lifetime_temp_soc);
+        assert_eq!(read.lifetime5, data.lifetime5);
     }
 
     #[test]

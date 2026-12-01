@@ -124,6 +124,15 @@ Cell Balancing:
   Cell 2 Time: 4960s
   Cell 3 Time: 2480s
   Cell 4 Time: 2480s
+Impedance Track: 0x0E
+  - QMax and Ra updated in learning cycle
+  - Impedance Track enabled
+  - QMax updated in field
+  True FCC:  5701mAh, 88.44Wh (before smoothing)
+  Cell 1: QMax 5881mAh, Resistance 83.0mOhm
+  Cell 2: QMax 5887mAh, Resistance 84.0mOhm
+  Cell 3: QMax 5907mAh, Resistance 85.0mOhm
+  Cell 4: QMax 5863mAh, Resistance 85.0mOhm
 LifeTime1:
   Cell 1 Max Voltage: 4465mV
          Min Voltage: 2776mV
@@ -173,6 +182,15 @@ LifeTime5:
   QMax Updates:             14 (last @ cycle 13)
   Resistance Updates:       353 (last @ cycle 14)
   Ra Disable:               5 (last @ cycle 9)
+Time in Temperature and Charge Ranges (hours):
+  RSOC   >=95%   >=90%   >=80%   >=60%   >=40%   >=20%   >=10%    >=0%
+  UT       0.0     0.0     0.0     0.0     0.0     0.0     0.0     0.0
+  LT       0.0     0.0     0.0     1.0     0.0     0.0     0.0     0.0
+  STL    589.0   240.7   156.3  1442.2  1304.0   210.8   261.7   469.4
+  RT       0.0     0.0     0.0     0.0     0.0     0.0     0.0     0.0
+  STH      0.0     0.0     0.0     0.1     0.6     0.1     0.0     0.0
+  HT       0.0     0.0     0.0     0.0     0.0     0.0     0.0     0.0
+  OT       0.0     0.0     0.0     0.0     0.0     0.0     0.0     0.0
 
 === Battery Health Analysis ===
 
