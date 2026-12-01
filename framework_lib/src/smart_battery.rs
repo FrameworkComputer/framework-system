@@ -1920,12 +1920,17 @@ pub fn display_battery_data(data: &BatteryData) {
             println!("Charge Temperature Ranges:");
             println!("  {:<4}< {:.1}C", TEMP_RANGES[0], thresholds[0]);
             for (i, name) in TEMP_RANGES[1..6].iter().enumerate() {
-                println!(
-                    "  {:<4}{:.1}C - {:.1}C",
-                    name,
-                    thresholds[i],
-                    thresholds[i + 1]
-                );
+                // A range is unused if both thresholds are the same
+                if thresholds[i] >= thresholds[i + 1] {
+                    println!("  {:<4}(not used)", name);
+                } else {
+                    println!(
+                        "  {:<4}{:.1}C - {:.1}C",
+                        name,
+                        thresholds[i],
+                        thresholds[i + 1]
+                    );
+                }
             }
             println!("  {:<4}> {:.1}C", TEMP_RANGES[6], thresholds[5]);
             println!("  Hysteresis: {:.1}C", hysteresis);
