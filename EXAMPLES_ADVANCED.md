@@ -195,14 +195,17 @@ Time in Temperature and Charge Ranges (hours):
 === Battery Health Analysis ===
 
 Status: GOOD (with notes)
-  Note: Historical cell imbalance: 279mV max delta recorded
+  Note: 3 cell under-voltage (drained to empty) events, last at cycle 9
 
 Summary:
   Cycle count: 15
   Capacity: 5821 / 5491 mAh (106%)
-  State of Health: 5735mAh (88.11Wh)
+  State of Health: 5735mAh (88.11Wh) (104% of design)
   Current cell balance: 7mV spread
+  Cell capacity (QMax): 5881 / 5887 / 5907 / 5863 mAh (0.8% spread)
+  Cell resistance: 83.0 / 84.0 / 85.0 / 85.0 mOhm
   Cell balancing time: 14.0h / 19.3h / 19.7h / 11.7h
+  Time above 90% charge: 830h of 4676h (18%)
 ```
 
 ## PD

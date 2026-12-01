@@ -2192,169 +2192,473 @@ pub fn display_battery_data(data: &BatteryData) {
     analyze_health(data);
 }
 
-/// Analyze battery health and print a summary
-pub fn analyze_health(data: &BatteryData) {
-    println!("\n=== Battery Health Analysis ===\n");
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Info,
+    Warning,
+    Issue,
+}
 
-    let mut issues: Vec<&str> = Vec::new();
-    let mut warnings: Vec<String> = Vec::new();
+#[derive(Debug)]
+pub struct Finding {
+    pub severity: Severity,
+    pub message: String,
+}
 
-    // Check Safety/PF status
+/// Capacity relative to design capacity in percent.
+/// Prefers the StateOfHealth FCC, which the gauge simulates at 25C and a
+/// typical load, over the runtime FCC that changes with load and temperature.
+fn capacity_retention(data: &BatteryData) -> Option<f32> {
+    if data.design_capacity == 0 {
+        return None;
+    }
+    let capacity_10mwh = data.mode & 0x8000 != 0;
+    let soh = &data.state_of_health;
+    let full = match (soh.len() >= 4, capacity_10mwh) {
+        (true, false) => le_u16_at(soh, 0),
+        (true, true) => le_u16_at(soh, 2),
+        (false, _) => data.full_charge_capacity,
+    };
+    (full > 0).then(|| full as f32 / data.design_capacity as f32 * 100.0)
+}
+
+/// Spread between the largest and smallest value relative to the smallest, in percent
+fn spread_percent(values: &[f32]) -> Option<f32> {
+    let min = values.iter().cloned().fold(f32::INFINITY, f32::min);
+    let max = values.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+    (min > 0.0).then(|| (max - min) / min * 100.0)
+}
+
+/// Analyze battery health, returning findings sorted by severity, most severe first.
+/// Thresholds follow the bq40z50 protection and permanent fail defaults where there is one.
+pub fn health_findings(data: &BatteryData) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let mut add = |severity, message: String| findings.push(Finding { severity, message });
+    let r3 = is_r3(data);
+    let cycles = data.cycle_count;
+
+    // Protection and permanent fail status
     if data.safety_status != 0 {
-        issues.push("Safety status flags active");
+        add(
+            Severity::Issue,
+            format!(
+                "Safety protection active: {}",
+                decode_safety_status(data.safety_status).join(", ")
+            ),
+        );
     }
     if data.pf_status != 0 {
-        issues.push("Permanent failure flags active");
+        add(
+            Severity::Issue,
+            format!(
+                "Permanent failure: {}",
+                decode_pf_status(data.pf_status, r3).join(", ")
+            ),
+        );
+    }
+    if data.safety_alert != 0 {
+        add(
+            Severity::Warning,
+            format!(
+                "Safety protection about to trip: {}",
+                decode_safety_alert(data.safety_alert).join(", ")
+            ),
+        );
+    }
+    if data.pf_alert != 0 {
+        add(
+            Severity::Warning,
+            format!(
+                "Permanent failure about to trip: {}",
+                decode_pf_status(data.pf_alert, r3).join(", ")
+            ),
+        );
     }
 
-    // Check battery status alarm flags
+    // Battery status alarms
+    // TCA and TDA are also set on normal charge termination and when nearly empty
+    let fully_charged = data.battery_status & (1 << 5) != 0;
     if data.battery_status & (1 << 15) != 0 {
-        issues.push("Over-Charged Alarm active");
+        add(Severity::Issue, "Over-Charged Alarm active".to_string());
     }
     if data.battery_status & (1 << 12) != 0 {
-        issues.push("Over Temperature Alarm active");
+        add(Severity::Issue, "Over Temperature Alarm active".to_string());
     }
-    if data.battery_status & (1 << 14) != 0 {
-        warnings.push("Terminate Charge Alarm active".to_string());
+    if data.battery_status & (1 << 14) != 0 && !fully_charged {
+        add(
+            Severity::Warning,
+            "Terminate Charge Alarm active before fully charged".to_string(),
+        );
     }
-    if data.battery_status & (1 << 11) != 0 {
-        warnings.push("Terminate Discharge Alarm active".to_string());
+    if data.battery_status & (1 << 11) != 0 && data.rel_state_of_charge > 10 {
+        add(
+            Severity::Warning,
+            format!(
+                "Terminate Discharge Alarm active at {}%",
+                data.rel_state_of_charge
+            ),
+        );
     }
     if data.battery_status & (1 << 4) != 0 {
-        warnings.push("Battery is fully discharged".to_string());
+        add(Severity::Info, "Battery is fully discharged".to_string());
     }
 
-    // Check capacity retention
-    if data.design_capacity > 0 && data.full_charge_capacity > 0 {
-        let retention = (data.full_charge_capacity as f32 / data.design_capacity as f32) * 100.0;
-        if retention < 50.0 {
-            issues.push("Severe capacity degradation (<50%)");
-        } else if retention < 70.0 {
-            warnings.push(format!(
-                "Significant capacity degradation: {:.0}%",
-                retention
-            ));
-        } else if retention < 80.0 {
-            warnings.push(format!("Moderate capacity degradation: {:.0}%", retention));
+    // Charging currently blocked
+    if data.operation_status & (1 << 14) != 0 && !fully_charged {
+        add(Severity::Info, "Charging is disabled (XCHG)".to_string());
+    }
+    if data.operation_status & (1 << 13) != 0 {
+        add(Severity::Info, "Discharging is disabled (XDSG)".to_string());
+    }
+    if !data.charging_status.is_empty() {
+        let charging = le_u32(&data.charging_status);
+        if charging & (1 << 12) != 0 {
+            add(
+                Severity::Info,
+                "Charge inhibited, temperature outside of charging range".to_string(),
+            );
+        }
+        if r3 && charging & (1 << 13) != 0 {
+            add(
+                Severity::Info,
+                "Charge suspended, temperature outside of charging range".to_string(),
+            );
         }
     }
 
-    // Check cell voltage balance (current)
+    // Capacity
+    if let Some(retention) = capacity_retention(data) {
+        if retention < 50.0 {
+            add(
+                Severity::Issue,
+                format!("Severe capacity degradation: {:.0}%", retention),
+            );
+        } else if retention < 70.0 {
+            add(
+                Severity::Warning,
+                format!("Significant capacity degradation: {:.0}%", retention),
+            );
+        } else if retention < 80.0 {
+            add(
+                Severity::Warning,
+                format!("Moderate capacity degradation: {:.0}%", retention),
+            );
+        }
+        // Typical cells keep 80% for 500+ cycles, so ~4% per 100 cycles
+        if cycles >= 50 && retention < 100.0 {
+            let loss_per_100 = (100.0 - retention) / cycles as f32 * 100.0;
+            if loss_per_100 > 8.0 {
+                add(
+                    Severity::Warning,
+                    format!(
+                        "Capacity fading quickly: {:.1}% per 100 cycles",
+                        loss_per_100
+                    ),
+                );
+            }
+        }
+    }
+
+    // Cell voltage balance. Cells diverge naturally when nearly empty, so like
+    // the gauge's voltage imbalance check, only consider it above 3.5V.
     let cells = [
         data.cell_voltage1,
         data.cell_voltage2,
         data.cell_voltage3,
         data.cell_voltage4,
     ];
-    let max_cell = cells.iter().max().unwrap_or(&0);
-    let min_cell = cells.iter().min().unwrap_or(&0);
-    let cell_delta = max_cell - min_cell;
-    if cell_delta > 100 {
-        warnings.push(format!(
-            "Cell imbalance: {}mV difference (>100mV)",
-            cell_delta
-        ));
+    let max_cell = *cells.iter().max().unwrap();
+    let cell_delta = max_cell - cells.iter().min().unwrap();
+    if max_cell >= 3500 && cell_delta > 100 {
+        add(
+            Severity::Warning,
+            format!("Cell imbalance: {}mV difference (>100mV)", cell_delta),
+        );
     }
 
-    // Analyze lifetime data if available
+    // Cell capacity and resistance balance, both learned by Impedance Track
+    if let Some(qmax) = gauge_qmax(data) {
+        if let Some(spread) = spread_percent(&qmax.map(|q| q as f32)) {
+            // Default QMax imbalance permanent fail threshold is 10%
+            if spread >= 10.0 {
+                add(
+                    Severity::Issue,
+                    format!("Cell capacity imbalance: QMax differs by {:.1}%", spread),
+                );
+            } else if spread >= 5.0 {
+                add(
+                    Severity::Warning,
+                    format!("Cell capacity imbalance: QMax differs by {:.1}%", spread),
+                );
+            }
+        }
+    }
+    if let Some(resistance) = gauge_cell_resistance(data) {
+        if let Some(spread) = spread_percent(&resistance) {
+            if spread >= 50.0 {
+                add(
+                    Severity::Warning,
+                    format!("Cell resistance imbalance: differs by {:.0}%", spread),
+                );
+            }
+        }
+    }
+    if let Some(cb_hours) = lifetime2_cb_hours(&data.lifetime2) {
+        let max = cb_hours.iter().cloned().fold(0.0, f64::max);
+        let min = cb_hours.iter().cloned().fold(f64::INFINITY, f64::min);
+        // Default cell balancing permanent fail delta threshold is 40h
+        if max - min >= 40.0 {
+            add(
+                Severity::Warning,
+                format!(
+                    "Cells need very different balancing: {:.1}h vs {:.1}h",
+                    max, min
+                ),
+            );
+        }
+    }
+
+    // Lifetime extremes
     if data.lifetime1.len() >= 32 {
         let lt1 = &data.lifetime1;
-        let max_delta = u16::from_le_bytes([lt1[16], lt1[17]]);
-        if max_delta > 200 {
-            warnings.push(format!(
-                "Historical cell imbalance: {}mV max delta recorded",
-                max_delta
-            ));
+        let max_delta = le_u16_at(lt1, 16);
+        if max_delta > 300 {
+            add(
+                Severity::Warning,
+                format!(
+                    "Historical cell imbalance: {}mV max delta recorded",
+                    max_delta
+                ),
+            );
+        }
+        let min_cell = [8, 10, 12, 14].map(|i| le_u16_at(lt1, i));
+        let min_cell = min_cell.iter().min().unwrap();
+        if *min_cell < 2500 {
+            add(
+                Severity::Warning,
+                format!(
+                    "Cell deeply discharged: {}.{:03}V lowest recorded",
+                    min_cell / 1000,
+                    min_cell % 1000
+                ),
+            );
         }
 
-        // Check temperature extremes (signed 8-bit degrees Celsius)
+        // Signed 8-bit degrees Celsius
         let max_temp = lt1[26] as i8;
         let min_temp = lt1[27] as i8;
         if max_temp > 55 {
-            warnings.push(format!("High temperature recorded: {}C max", max_temp));
+            add(
+                Severity::Warning,
+                format!("High temperature recorded: {}C max", max_temp),
+            );
         }
         if min_temp < 5 {
-            warnings.push(format!("Low temperature recorded: {}C min", min_temp));
+            add(
+                Severity::Info,
+                format!("Low temperature recorded: {}C min", min_temp),
+            );
         }
     }
 
-    // Analyze safety events
+    if let Some(&wdt_resets) = data.lifetime2.get(3) {
+        if wdt_resets > 0 {
+            add(
+                Severity::Warning,
+                format!("{} gauge watchdog resets", wdt_resets),
+            );
+        }
+    }
+
+    // Safety events: count and cycle count of the last one
+    let event = |block: &[u8], i: usize| (le_u16_at(block, i), le_u16_at(block, i + 2));
     if data.lifetime4.len() >= 32 {
         let lt4 = &data.lifetime4;
-        let cov_events = u16::from_le_bytes([lt4[0], lt4[1]]);
-        let cuv_events = u16::from_le_bytes([lt4[4], lt4[5]]);
-        let ocd1_events = u16::from_le_bytes([lt4[8], lt4[9]]);
-        let ocd2_events = u16::from_le_bytes([lt4[12], lt4[13]]);
-        let occ1_events = u16::from_le_bytes([lt4[16], lt4[17]]);
-        let scd_events = u16::from_le_bytes([lt4[28], lt4[29]]);
-
-        if cov_events > 0 {
-            warnings.push(format!("{} cell over-voltage events", cov_events));
+        let warnings = [
+            (0, "cell over-voltage"),
+            (4, "cell under-voltage (drained to empty)"),
+            (8, "over-current discharge (tier 1)"),
+            (12, "over-current discharge (tier 2)"),
+            (16, "over-current charge (tier 1)"),
+            (20, "over-current charge (tier 2)"),
+            (24, "overload in discharge"),
+        ];
+        for (i, name) in warnings {
+            let (count, last) = event(lt4, i);
+            if count > 0 {
+                add(
+                    Severity::Warning,
+                    format!("{} {} events, last at cycle {}", count, name, last),
+                );
+            }
         }
-        if cuv_events > 5 {
-            warnings.push(format!(
-                "{} cell under-voltage events (deep discharge)",
-                cuv_events
-            ));
-        }
-        if ocd1_events > 0 || ocd2_events > 0 {
-            warnings.push(format!(
-                "{} over-current discharge events",
-                ocd1_events + ocd2_events
-            ));
-        }
-        if occ1_events > 0 {
-            warnings.push(format!("{} over-current charge events", occ1_events));
-        }
-        if scd_events > 0 {
-            issues.push("Short-circuit events detected");
+        let (count, last) = event(lt4, 28);
+        if count > 0 {
+            add(
+                Severity::Issue,
+                format!(
+                    "{} short-circuit in discharge events, last at cycle {}",
+                    count, last
+                ),
+            );
         }
     }
 
-    // Analyze gauging health
     if data.lifetime5.len() >= 32 {
         let lt5 = &data.lifetime5;
-        let valid_terminations = u16::from_le_bytes([lt5[16], lt5[17]]);
-        let ra_updates = u16::from_le_bytes([lt5[24], lt5[25]]);
-        let ra_disables = u16::from_le_bytes([lt5[28], lt5[29]]);
-
-        // Check charge termination ratio
-        if data.cycle_count > 10 && valid_terminations < (data.cycle_count * 8 / 10) {
-            warnings.push(format!(
-                "Low charge termination rate: {} terminations over {} cycles",
-                valid_terminations, data.cycle_count
-            ));
+        let (count, last) = event(lt5, 0);
+        if count > 0 {
+            add(
+                Severity::Issue,
+                format!(
+                    "{} short-circuit in charge events, last at cycle {}",
+                    count, last
+                ),
+            );
+        }
+        for (i, name) in [
+            (4, "over-temperature in charge"),
+            (8, "over-temperature in discharge"),
+            (12, "FET over-temperature"),
+        ] {
+            let (count, last) = event(lt5, i);
+            if count > 0 {
+                add(
+                    Severity::Warning,
+                    format!("{} {} events, last at cycle {}", count, name, last),
+                );
+            }
         }
 
-        // Check how often resistance (Ra) table updates were disabled relative to updates
+        // Gauge learning. QMax only updates after a qualified OCV reading
+        // before and after enough charge has passed.
+        let (terminations, last_termination) = event(lt5, 16);
+        let (qmax_updates, last_qmax) = event(lt5, 20);
+        let (ra_updates, _) = event(lt5, 24);
+        let (ra_disables, _) = event(lt5, 28);
+        const LEARN_HINT: &str =
+            "charge to 100%, rest 2h, discharge by at least 40% at 10-40C, rest 5h";
+        if qmax_updates == 0 && cycles >= 10 {
+            add(
+                Severity::Warning,
+                format!("Gauge never learned the capacity. To learn, {}", LEARN_HINT),
+            );
+        } else if qmax_updates > 0 && cycles.saturating_sub(last_qmax) >= 30 {
+            add(
+                Severity::Warning,
+                format!(
+                    "Gauge capacity not re-learned since cycle {}. To learn, {}",
+                    last_qmax, LEARN_HINT
+                ),
+            );
+        }
+
+        if cycles > 10 && terminations < (cycles * 8 / 10) {
+            add(
+                Severity::Info,
+                format!(
+                    "Rarely charged to full: {} terminations over {} cycles",
+                    terminations, cycles
+                ),
+            );
+        } else if terminations > 0 && cycles.saturating_sub(last_termination) >= 30 {
+            add(
+                Severity::Info,
+                format!("Not charged to full since cycle {}", last_termination),
+            );
+        }
+
+        // How often resistance (Ra) table updates were disabled relative to updates
         if ra_updates > 0 {
             let disable_rate = (ra_disables as f32 / ra_updates as f32) * 100.0;
             if disable_rate > 20.0 {
-                warnings.push(format!(
-                    "Resistance updates disabled often: {} disables over {} updates ({:.1}%)",
-                    ra_disables, ra_updates, disable_rate
-                ));
+                add(
+                    Severity::Warning,
+                    format!(
+                        "Resistance updates disabled often: {} disables over {} updates ({:.1}%)",
+                        ra_disables, ra_updates, disable_rate
+                    ),
+                );
             }
         }
     }
 
-    // Print results
-    if issues.is_empty() && warnings.is_empty() {
-        println!("Status: HEALTHY");
-        println!("  No issues detected. Battery is operating normally.");
-    } else if issues.is_empty() {
-        println!("Status: GOOD (with notes)");
-        for warning in &warnings {
-            println!("  Note: {}", warning);
+    if let Some(max_error) = data.max_error {
+        if max_error > 10 {
+            add(
+                Severity::Warning,
+                format!("Charge estimate may be off by up to {}%", max_error),
+            );
         }
-    } else {
-        println!("Status: NEEDS ATTENTION");
-        for issue in &issues {
-            println!("  Issue: {}", issue);
+    }
+    let gauging = le_u32(&data.gauging_status);
+    let it_disabled = !data.gauging_status.is_empty() && gauging & (1 << 12) == 0;
+    let lstatus_disabled = gauge_lstatus(data).is_some_and(|l| l & (1 << 2) == 0);
+    if it_disabled || lstatus_disabled {
+        add(
+            Severity::Warning,
+            "Impedance Track gauging is disabled".to_string(),
+        );
+    }
+    if gauging & (1 << 7) != 0 {
+        add(
+            Severity::Warning,
+            "Gauge requests a condition cycle (full charge and discharge)".to_string(),
+        );
+    }
+
+    // Usage: high temperature and high charge speed up aging
+    if let Some(hours) = lifetime_temp_soc_hours(data) {
+        let total: f64 = hours.iter().flatten().sum();
+        // HT and OT rows
+        let hot: f64 = hours[5..].iter().flatten().sum();
+        if total > 0.0 && hot / total >= 0.05 {
+            add(
+                Severity::Warning,
+                format!(
+                    "Spent {:.0}% of the time in high temperature ranges",
+                    hot / total * 100.0
+                ),
+            );
         }
-        for warning in &warnings {
-            println!("  Note: {}", warning);
+        // >=95% and >=90% columns
+        let full: f64 = hours.iter().map(|row| row[0] + row[1]).sum();
+        if total > 0.0 && full / total >= 0.5 {
+            add(
+                Severity::Warning,
+                format!(
+                    "Spent {:.0}% of the time above 90% charge, consider setting a charge limit",
+                    full / total * 100.0
+                ),
+            );
         }
+    }
+
+    findings.sort_by_key(|f| core::cmp::Reverse(f.severity));
+    findings
+}
+
+/// Analyze battery health and print a summary
+pub fn analyze_health(data: &BatteryData) {
+    println!("\n=== Battery Health Analysis ===\n");
+
+    let findings = health_findings(data);
+    let worst = findings.first().map(|f| f.severity);
+    match worst {
+        Some(Severity::Issue) => println!("Status: NEEDS ATTENTION"),
+        Some(Severity::Warning) => println!("Status: GOOD (with notes)"),
+        _ => {
+            println!("Status: HEALTHY");
+            println!("  No issues detected. Battery is operating normally.");
+        }
+    }
+    for finding in &findings {
+        let label = match finding.severity {
+            Severity::Issue => "Issue",
+            Severity::Warning => "Note",
+            Severity::Info => "Info",
+        };
+        println!("  {}: {}", label, finding.message);
     }
 
     // Print summary stats
@@ -2378,21 +2682,59 @@ pub fn analyze_health(data: &BatteryData) {
         }
     }
     if !data.state_of_health.is_empty() {
-        let soh_mah = u16::from_le_bytes([data.state_of_health[0], data.state_of_health[1]]);
-        let soh_cwh = u16::from_le_bytes([data.state_of_health[2], data.state_of_health[3]]);
+        let soh_mah = le_u16_at(&data.state_of_health, 0);
+        let soh_cwh = le_u16_at(&data.state_of_health, 2);
+        let retention = capacity_retention(data)
+            .map(|r| format!(" ({:.0}% of design)", r))
+            .unwrap_or_default();
         println!(
-            "  State of Health: {}mAh ({}.{:02}Wh)",
+            "  State of Health: {}mAh ({}.{:02}Wh){}",
             soh_mah,
             soh_cwh / 100,
-            soh_cwh % 100
+            soh_cwh % 100,
+            retention
         );
     }
+    let cells = [
+        data.cell_voltage1,
+        data.cell_voltage2,
+        data.cell_voltage3,
+        data.cell_voltage4,
+    ];
+    let cell_delta = cells.iter().max().unwrap() - cells.iter().min().unwrap();
     println!("  Current cell balance: {}mV spread", cell_delta);
+    if let Some(qmax) = gauge_qmax(data) {
+        let spread = spread_percent(&qmax.map(|q| q as f32))
+            .map(|s| format!(" ({:.1}% spread)", s))
+            .unwrap_or_default();
+        println!(
+            "  Cell capacity (QMax): {} / {} / {} / {} mAh{}",
+            qmax[0], qmax[1], qmax[2], qmax[3], spread
+        );
+    }
+    if let Some(r) = gauge_cell_resistance(data) {
+        println!(
+            "  Cell resistance: {:.1} / {:.1} / {:.1} / {:.1} mOhm",
+            r[0], r[1], r[2], r[3]
+        );
+    }
     if let Some(cb_times) = lifetime2_cb_hours(&data.lifetime2) {
         println!(
             "  Cell balancing time: {:.1}h / {:.1}h / {:.1}h / {:.1}h",
             cb_times[0], cb_times[1], cb_times[2], cb_times[3]
         );
+    }
+    if let Some(hours) = lifetime_temp_soc_hours(data) {
+        let total: f64 = hours.iter().flatten().sum();
+        let full: f64 = hours.iter().map(|row| row[0] + row[1]).sum();
+        if total > 0.0 {
+            println!(
+                "  Time above 90% charge: {:.0}h of {:.0}h ({:.0}%)",
+                full,
+                total,
+                full / total * 100.0
+            );
+        }
     }
 }
 
@@ -2627,6 +2969,14 @@ mod tests {
         data
     }
 
+    fn messages(data: &BatteryData, severity: Severity) -> Vec<String> {
+        health_findings(data)
+            .into_iter()
+            .filter(|f| f.severity == severity)
+            .map(|f| f.message)
+            .collect()
+    }
+
     #[test]
     fn test_gauge_status_decode() {
         let data = healthy_data();
@@ -2657,6 +3007,90 @@ mod tests {
         // R2 doesn't have them
         data.lifetime_temp_soc[6].clear();
         assert!(lifetime_temp_soc_hours(&data).is_none());
+    }
+
+    #[test]
+    fn test_health_findings_healthy() {
+        let findings = health_findings(&healthy_data());
+        assert!(findings.is_empty(), "{:?}", findings);
+        assert_eq!(
+            capacity_retention(&healthy_data()).map(f32::round),
+            Some(104.0)
+        );
+    }
+
+    #[test]
+    fn test_health_findings_status() {
+        let mut data = healthy_data();
+        // Normal charge termination sets TCA together with FC
+        data.battery_status = 0x4020;
+        assert!(health_findings(&data).is_empty());
+        data.battery_status = 0x4000;
+        assert_eq!(
+            messages(&data, Severity::Warning),
+            ["Terminate Charge Alarm active before fully charged"]
+        );
+
+        let mut data = healthy_data();
+        data.safety_status = 1 << 1;
+        assert_eq!(
+            messages(&data, Severity::Issue),
+            ["Safety protection active: COV (Cell Over-Voltage)"]
+        );
+    }
+
+    #[test]
+    fn test_health_findings_cells() {
+        let mut data = healthy_data();
+        // Imbalance is expected near empty
+        data.cell_voltage1 = 3200;
+        data.cell_voltage2 = 3400;
+        data.cell_voltage3 = 3450;
+        data.cell_voltage4 = 3450;
+        assert!(health_findings(&data).is_empty());
+        let mut data = healthy_data();
+        data.cell_voltage1 = 3800;
+        data.cell_voltage2 = 3950;
+        assert_eq!(
+            messages(&data, Severity::Warning),
+            ["Cell imbalance: 153mV difference (>100mV)"]
+        );
+
+        // One cell lost 12% of its capacity
+        let mut data = healthy_data();
+        data.gauge_status3[6..8].copy_from_slice(&5200u16.to_le_bytes());
+        assert_eq!(
+            messages(&data, Severity::Issue),
+            ["Cell capacity imbalance: QMax differs by 13.6%"]
+        );
+    }
+
+    #[test]
+    fn test_health_findings_lifetime() {
+        let mut data = healthy_data();
+        // 3 CUV events, last at cycle 9
+        data.lifetime4[4..8].copy_from_slice(&[3, 0, 9, 0]);
+        assert_eq!(
+            messages(&data, Severity::Warning),
+            ["3 cell under-voltage (drained to empty) events, last at cycle 9"]
+        );
+
+        // Last QMax update long ago
+        let mut data = healthy_data();
+        data.cycle_count = 60;
+        data.lifetime5[16..18].copy_from_slice(&60u16.to_le_bytes());
+        data.lifetime5[18..20].copy_from_slice(&60u16.to_le_bytes());
+        let warnings = messages(&data, Severity::Warning);
+        assert_eq!(warnings.len(), 1, "{:?}", warnings);
+        assert!(warnings[0].starts_with("Gauge capacity not re-learned since cycle 13"));
+
+        // Mostly sitting at full charge
+        let mut data = healthy_data();
+        data.lifetime_temp_soc[2][..4].copy_from_slice(&(10000 * 3600u32).to_le_bytes());
+        assert_eq!(
+            messages(&data, Severity::Warning),
+            ["Spent 73% of the time above 90% charge, consider setting a charge limit"]
+        );
     }
 
     #[test]
