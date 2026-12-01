@@ -43,7 +43,7 @@ pub struct BatteryData {
     pub design_capacity: u16,
     pub design_voltage: u16,
     pub device_chemistry: String,
-    // Unsealed data (may be empty if not unsealed)
+    // ManufacturerAccess data (may be empty if the gauge refused it)
     pub state_of_health: Vec<u8>,
     pub operation_status: u32,
     pub safety_alert: u32,
@@ -266,8 +266,9 @@ enum SmartBatReg {
     CellVoltage1 = 0x3F,
 }
 
-/// ManufacturerAccess block registers
-/// Needs unseal for access
+/// ManufacturerAccess sub-commands, read through ManufacturerBlockAccess (0x44)
+/// The gauge also has SBS register aliases with the same numbers, but those
+/// are not accessible in SEALED mode, while these MAC commands are.
 /// On EC Console can read these with battmfgacc command if CONFIG_CMD_BATT_MFG_ACCESS
 #[repr(u16)]
 enum ManufReg {
@@ -837,30 +838,10 @@ impl SmartBattery {
         Ok(u16::from_le_bytes([data[0], data[1]]))
     }
 
-    /// Read a 32-bit value from a ManufacturerAccess block command (SMBus block format with length prefix)
-    fn read_i32(&self, ec: &CrosEc, addr: u16) -> EcResult<u32> {
-        let data = self.read_bytes(ec, addr, 4)?;
-        Ok(u32::from_le_bytes([data[0], data[1], data[2], data[3]]))
-    }
-
     fn read_string(&self, ec: &CrosEc, addr: u16) -> EcResult<String> {
         // SMBus strings are length-prefixed
         let str_bytes = self.read_block(ec, addr, 0x1F)?;
         Ok(String::from_utf8_lossy(&str_bytes).to_string())
-    }
-
-    /// Read a block of bytes with expected length
-    fn read_bytes(&self, ec: &CrosEc, addr: u16, len: u16) -> EcResult<Vec<u8>> {
-        let data = self.read_block(ec, addr, len)?;
-        if data.len() != len as usize {
-            return Err(EcError::DeviceError(format!(
-                "Expected {} bytes but got {} from register 0x{:02X}",
-                len,
-                data.len(),
-                addr
-            )));
-        }
-        Ok(data)
     }
 
     /// Read an SMBus block, returning whatever length the device provides (up to `max_len`).
@@ -915,6 +896,34 @@ impl SmartBattery {
             "MAC 0x{:04X} response is for a different command: {:02X?}",
             subcmd, data
         )))
+    }
+
+    /// Read a ManufacturerAccess block command, returning up to `max_len`
+    /// bytes of data without the sub-command prefix.
+    fn mac_block(&self, ec: &CrosEc, subcmd: u16, max_len: u16) -> EcResult<Vec<u8>> {
+        let mut data = self.mac_read(ec, subcmd, max_len + 2)?;
+        data.drain(..2);
+        Ok(data)
+    }
+
+    /// Read a ManufacturerAccess block command with exactly `len` bytes of data
+    fn mac_bytes(&self, ec: &CrosEc, subcmd: u16, len: u16) -> EcResult<Vec<u8>> {
+        let data = self.mac_block(ec, subcmd, len)?;
+        if data.len() != len as usize {
+            return Err(EcError::DeviceError(format!(
+                "Expected {} bytes but got {} from MAC 0x{:04X}",
+                len,
+                data.len(),
+                subcmd
+            )));
+        }
+        Ok(data)
+    }
+
+    /// Read a 32-bit value from a ManufacturerAccess block command
+    fn mac_u32(&self, ec: &CrosEc, subcmd: u16) -> EcResult<u32> {
+        let data = self.mac_bytes(ec, subcmd, 4)?;
+        Ok(u32::from_le_bytes([data[0], data[1], data[2], data[3]]))
     }
 
     /// Authenticate the battery using SHA-1 HMAC challenge-response
@@ -1108,56 +1117,29 @@ impl SmartBattery {
             self.unseal(ec, (key >> 16) as u16, key as u16)?;
 
             // Always re-seal, even if one of the reads fails
-            let result = self.read_unsealed(ec, &mut data);
+            let result = self.read_mac_status(ec, &mut data);
             finish_unsealed(result, self.seal(ec))?;
-        } else {
-            // The TRM (SLUUCH2) lists these as not accessible in SEALED mode and the gauge
-            // NAKs them. Try anyway, in case a pack's firmware allows it, but ignore errors.
-            data.state_of_health = self
-                .read_bytes(ec, ManufReg::Soh as u16, 4)
-                .unwrap_or_default();
-            data.operation_status = self
-                .read_i32(ec, ManufReg::OperationStatus as u16)
-                .unwrap_or(0);
-            data.safety_alert = self.read_i32(ec, ManufReg::SafetyAlert as u16).unwrap_or(0);
-            data.safety_status = self
-                .read_i32(ec, ManufReg::SafetyStatus as u16)
-                .unwrap_or(0);
-            data.pf_alert = self.read_i32(ec, ManufReg::PFAlert as u16).unwrap_or(0);
-            data.pf_status = self.read_i32(ec, ManufReg::PFStatus as u16).unwrap_or(0);
-            data.lifetime1 = self
-                .read_bytes(ec, ManufReg::LifeTimeDataBlock1 as u16, 32)
-                .unwrap_or_default();
-            data.lifetime2 = self
-                .read_block(ec, ManufReg::LifeTimeDataBlock2 as u16, 20)
-                .unwrap_or_default();
-            data.lifetime3 = self
-                .read_block(ec, ManufReg::LifeTimeDataBlock3 as u16, 16)
-                .unwrap_or_default();
-            data.lifetime4 = self
-                .read_block(ec, ManufReg::LifeTimeDataBlock4 as u16, 32)
-                .unwrap_or_default();
-            data.lifetime5 = self
-                .read_block(ec, ManufReg::LifeTimeDataBlock5 as u16, 32)
-                .unwrap_or_default();
+        } else if let Err(err) = self.read_mac_status(ec, &mut data) {
+            // Accessible in SEALED mode on our packs, but don't fail if one doesn't allow it
+            debug!("Failed to read MAC status while sealed: {:?}", err);
         }
 
         Ok(data)
     }
 
-    /// Read the registers that require the gauge to be unsealed
-    fn read_unsealed(&self, ec: &CrosEc, data: &mut BatteryData) -> EcResult<()> {
-        data.state_of_health = self.read_bytes(ec, ManufReg::Soh as u16, 4)?;
-        data.operation_status = self.read_i32(ec, ManufReg::OperationStatus as u16)?;
-        data.safety_alert = self.read_i32(ec, ManufReg::SafetyAlert as u16)?;
-        data.safety_status = self.read_i32(ec, ManufReg::SafetyStatus as u16)?;
-        data.pf_alert = self.read_i32(ec, ManufReg::PFAlert as u16)?;
-        data.pf_status = self.read_i32(ec, ManufReg::PFStatus as u16)?;
-        data.lifetime1 = self.read_bytes(ec, ManufReg::LifeTimeDataBlock1 as u16, 32)?;
-        data.lifetime2 = self.read_block(ec, ManufReg::LifeTimeDataBlock2 as u16, 20)?;
-        data.lifetime3 = self.read_block(ec, ManufReg::LifeTimeDataBlock3 as u16, 16)?;
-        data.lifetime4 = self.read_block(ec, ManufReg::LifeTimeDataBlock4 as u16, 32)?;
-        data.lifetime5 = self.read_block(ec, ManufReg::LifeTimeDataBlock5 as u16, 32)?;
+    /// Read status and lifetime data through ManufacturerBlockAccess
+    fn read_mac_status(&self, ec: &CrosEc, data: &mut BatteryData) -> EcResult<()> {
+        data.state_of_health = self.mac_bytes(ec, ManufReg::Soh as u16, 4)?;
+        data.operation_status = self.mac_u32(ec, ManufReg::OperationStatus as u16)?;
+        data.safety_alert = self.mac_u32(ec, ManufReg::SafetyAlert as u16)?;
+        data.safety_status = self.mac_u32(ec, ManufReg::SafetyStatus as u16)?;
+        data.pf_alert = self.mac_u32(ec, ManufReg::PFAlert as u16)?;
+        data.pf_status = self.mac_u32(ec, ManufReg::PFStatus as u16)?;
+        data.lifetime1 = self.mac_bytes(ec, ManufReg::LifeTimeDataBlock1 as u16, 32)?;
+        data.lifetime2 = self.mac_block(ec, ManufReg::LifeTimeDataBlock2 as u16, 20)?;
+        data.lifetime3 = self.mac_block(ec, ManufReg::LifeTimeDataBlock3 as u16, 16)?;
+        data.lifetime4 = self.mac_block(ec, ManufReg::LifeTimeDataBlock4 as u16, 32)?;
+        data.lifetime5 = self.mac_block(ec, ManufReg::LifeTimeDataBlock5 as u16, 32)?;
         Ok(())
     }
 
@@ -1345,7 +1327,7 @@ pub fn display_battery_data(data: &BatteryData) {
 
     println!("Cycle Count:   {}", data.cycle_count);
 
-    // Unsealed data
+    // ManufacturerAccess status and lifetime data
     if !data.state_of_health.is_empty() {
         let soh = &data.state_of_health;
         println!(
