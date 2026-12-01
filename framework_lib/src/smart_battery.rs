@@ -734,8 +734,9 @@ fn decode_pf_status(value: u32, is_r3: bool) -> Vec<&'static str> {
 }
 
 /// Decode ChargingStatus bits (BQ40z50)
-/// Based on TI bq40z50-R2 (SLUUA43A) and bq40z50-R3 (SLUUBU5A) datasheets
+/// Based on TI bq40z50-R2 (SLUUA43A), bq40z50-R3 (SLUUBU5A) and bq40z50-R4 (SLUUCH2) datasheets
 /// R3 inserted SU at bit 13, which shifts the bits above it by one.
+/// R4 has the same layout as R3 and adds the degradation mode in bits 22-23.
 fn decode_charging_status(value: u32, is_r3: bool) -> Vec<&'static str> {
     let mut flags = Vec::new();
     // Temperature range flags
@@ -779,10 +780,20 @@ fn decode_charging_status(value: u32, is_r3: bool) -> Vec<&'static str> {
             flags.push(*name);
         }
     }
+    // Reserved on R3, so always 0 there
+    if is_r3 {
+        match (value >> 22) & 0x03 {
+            1 => flags.push("DEG=CycleCount (Cycle Count Based Charge Degradation)"),
+            2 => flags.push("DEG=SOH (SOH Based Charge Degradation)"),
+            3 => flags.push("DEG=Runtime (Runtime Based Charge Degradation)"),
+            _ => {}
+        }
+    }
     flags
 }
 
-/// Decode GaugingStatus bits (BQ40z50), same on R2 and R3
+/// Decode GaugingStatus bits (BQ40z50), same on R2, R3 and R4
+/// except OCVPRED, which only R4 has.
 fn decode_gauging_status(value: u32) -> Vec<&'static str> {
     let bits = [
         (0, "FD (Fully Discharged)"),
@@ -798,6 +809,7 @@ fn decode_gauging_status(value: u32) -> Vec<&'static str> {
         (11, "VOK (Voltages OK for QMax Update)"),
         (12, "QEN (Impedance Track Enabled)"),
         (13, "SLPQMax (OCV Update in Sleep)"),
+        (14, "OCVPRED (Fast OCV Prediction in Relax)"),
         (15, "NSFM (Negative Ra Scale Factor)"),
         (16, "VDQ (Discharge Qualified for Learning)"),
         (17, "QMax (Toggles on QMax Update)"),
@@ -1381,7 +1393,7 @@ impl SmartBattery {
         data.charging_status = self.mac_block(ec, ManufReg::ChargingStatus as u16, 3)?;
         data.gauging_status = self.mac_block(ec, ManufReg::GaugingStatus as u16, 3)?;
         data.da_status1 = self.mac_bytes(ec, ManufReg::DAStatus1 as u16, 32)?;
-        // 14 bytes on R2, 16 on R3, newer firmware may return more
+        // 14 bytes on R2, 16 on R3, 24 on R4
         data.da_status2 = self.mac_block(ec, ManufReg::DAStatus2 as u16, 32)?;
         // 8 bytes on R2, 19 on R3
         data.cb_status = self.mac_block(ec, ManufReg::CBStatus as u16, 32)?;
@@ -1731,7 +1743,7 @@ pub fn display_battery_data(data: &BatteryData) {
 
         if data.da_status2.len() >= 14 {
             let da = &data.da_status2;
-            // R3 adds Gauging temperature at the end
+            // R3 and R4 add Gauging temperature
             let names = [
                 "Internal", "TS1", "TS2", "TS3", "TS4", "Cell", "FET", "Gauging",
             ];
@@ -1743,6 +1755,19 @@ pub fn display_battery_data(data: &BatteryData) {
                     println!("  {:<10}{:.1}C", format!("{}:", name), temp_c);
                 } else {
                     println!("  {:<10}(not connected)", format!("{}:", name));
+                }
+            }
+
+            // R4 appends the cell voltages without IR loss compensation.
+            // The TRM also lists a User Temperature before them, but our
+            // packs return 24 bytes, so take the last 4 words.
+            if da.len() >= 24 {
+                let start = da.len() - 8;
+                println!("Uncompensated Cell Voltages:");
+                for cell in 0..4 {
+                    let i = start + cell * 2;
+                    let mv = u16::from_le_bytes([da[i], da[i + 1]]);
+                    println!("  Cell {}: {}.{:03}V", cell + 1, mv / 1000, mv % 1000);
                 }
             }
         }
@@ -2372,6 +2397,12 @@ mod tests {
         assert_eq!(
             decode_charging_status(1 << 13, false),
             ["MCHG (Maintenance Charge)"]
+        );
+
+        // R4 degradation mode in bits 22-23
+        assert_eq!(
+            decode_charging_status(2 << 22, true),
+            ["DEG=SOH (SOH Based Charge Degradation)"]
         );
 
         let gauging = le_u32(&hex_decode("401909"));
