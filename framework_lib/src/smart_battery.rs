@@ -1469,18 +1469,19 @@ impl SmartBattery {
     }
 
     /// Read the charge temperature ranges from data flash. Needs unsealing.
-    /// The data flash layout differs between gauge revisions, which we tell
-    /// apart by the DAStatus2 length (R2: 14, R3: 16, R4: 24 bytes).
+    /// The data flash layout differs between gauge revisions (R2, R3 and R4
+    /// all use different addresses), so only read it on R3 firmware (03.xx),
+    /// which our packs use. Reading another revision's address returns
+    /// unrelated data, e.g. the Elevated Degrade settings at R4's 0x4F03.
     fn read_temp_ranges(&self, ec: &CrosEc, data: &mut BatteryData) -> EcResult<()> {
-        let (addr, len) = match data.da_status2.len() {
-            // T1, T2, T5, T6, T3, T4, Hysteresis
-            16 => (0x4DC2, 14),
-            // T1, T2, T5, T6, T3, T4, Hysteresis T1, T2, T5, T6, T3, T4
-            24.. => (0x4F03, 24),
-            // R2 uses different units, not supported
-            _ => return Ok(()),
-        };
-        data.temp_ranges = self.df_read(ec, addr, len)?;
+        // MAC 0x0002 response: [subcmd(2), device(2), fw major, fw minor, ...]
+        let fw_major = data.firmware_version.get(4);
+        if fw_major != Some(&0x03) {
+            debug!("Temperature ranges not supported on FW {:02X?}", fw_major);
+            return Ok(());
+        }
+        // T1, T2, T5, T6, T3, T4, Hysteresis
+        data.temp_ranges = self.df_read(ec, 0x4DC2, 14)?;
         Ok(())
     }
 
@@ -1501,7 +1502,7 @@ impl SmartBattery {
         data.charging_status = self.mac_block(ec, ManufReg::ChargingStatus as u16, 3)?;
         data.gauging_status = self.mac_block(ec, ManufReg::GaugingStatus as u16, 3)?;
         data.da_status1 = self.mac_bytes(ec, ManufReg::DAStatus1 as u16, 32)?;
-        // 14 bytes on R2, 16 on R3, 24 on R4
+        // 14 bytes on R2, 16 on R3 per TRM, 24 on R4 and R3 FW 03.09
         data.da_status2 = self.mac_block(ec, ManufReg::DAStatus2 as u16, 32)?;
         // 8 bytes on R2, 19 on R3
         data.cb_status = self.mac_block(ec, ManufReg::CBStatus as u16, 32)?;
@@ -1620,23 +1621,19 @@ fn decode_lstatus(lstatus: u8) -> Vec<&'static str> {
 /// The temperature thresholds are configured in data flash, which we can only read while unsealed.
 const TEMP_RANGES: [&str; 7] = ["UT", "LT", "STL", "RT", "STH", "HT", "OT"];
 
-/// Charge temperature range thresholds from data flash, in C.
+/// Charge temperature range thresholds from data flash (R3 layout), in C.
 /// Returns the thresholds in ascending order (T1, T2, T5, T6, T3, T4),
-/// which separate the TEMP_RANGES, and the hysteresis: one value on R3,
-/// one per threshold on R4 (in the same order).
-fn temp_range_thresholds(data: &BatteryData) -> Option<([f32; 6], Vec<f32>)> {
+/// which separate the TEMP_RANGES, and the hysteresis.
+fn temp_range_thresholds(data: &BatteryData) -> Option<([f32; 6], f32)> {
     let tr = &data.temp_ranges;
+    if tr.len() != 14 {
+        return None;
+    }
     // I2 values in 0.1K, hysteresis in 0.1K
     let value = |i: usize| i16::from_le_bytes([tr[i * 2], tr[i * 2 + 1]]) as f32 / 10.0;
-    let hysteresis_count = match tr.len() {
-        14 => 1,
-        24 => 6,
-        _ => return None,
-    };
     // TI's defaults use 2732 for 0C, e.g. T2 = 2852 is 12C
     let thresholds = core::array::from_fn(|i| value(i) - 273.2);
-    let hysteresis = (6..6 + hysteresis_count).map(value).collect();
-    Some((thresholds, hysteresis))
+    Some((thresholds, value(6)))
 }
 /// RSOC ranges in each of LifeTime Data Blocks 6-12, the first one is configurable
 const SOC_RANGES: [&str; 8] = [
@@ -1931,12 +1928,7 @@ pub fn display_battery_data(data: &BatteryData) {
                 );
             }
             println!("  {:<4}> {:.1}C", TEMP_RANGES[6], thresholds[5]);
-            let hysteresis = hysteresis
-                .iter()
-                .map(|h| format!("{:.1}C", h))
-                .collect::<Vec<_>>()
-                .join(" / ");
-            println!("  Hysteresis: {}", hysteresis);
+            println!("  Hysteresis: {:.1}C", hysteresis);
         }
         if !data.gauging_status.is_empty() {
             let value = le_u32(&data.gauging_status);
@@ -1987,9 +1979,10 @@ pub fn display_battery_data(data: &BatteryData) {
                 }
             }
 
-            // R4 appends the cell voltages without IR loss compensation.
-            // The TRM also lists a User Temperature before them, but our
-            // packs return 24 bytes, so take the last 4 words.
+            // R4 and newer R3 firmware (our 03.09) append the cell voltages
+            // without IR loss compensation. The R4 TRM also lists a User
+            // Temperature before them, but our packs return 24 bytes, so
+            // take the last 4 words.
             if da.len() >= 24 {
                 let start = da.len() - 8;
                 println!("Uncompensated Cell Voltages:");
@@ -3030,9 +3023,9 @@ mod tests {
     fn test_temp_range_thresholds() {
         let encode =
             |values: &[i16]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
-        // R4 data flash defaults: T1, T2, T5, T6, T3, T4 and hysteresis per threshold
+        // R3 data flash defaults: T1, T2, T5, T6, T3, T4, Hysteresis
         let data = BatteryData {
-            temp_ranges: encode(&[2732, 2852, 2932, 2982, 3032, 3282, 10, 10, 10, 10, 10, 20]),
+            temp_ranges: encode(&[2732, 2852, 2932, 2982, 3032, 3282, 10]),
             ..Default::default()
         };
         let (thresholds, hysteresis) = temp_range_thresholds(&data).unwrap();
@@ -3040,17 +3033,16 @@ mod tests {
         for (t, e) in thresholds.iter().zip(expected) {
             assert!((t - e).abs() < 0.01, "{} != {}", t, e);
         }
-        assert_eq!(hysteresis, [1.0, 1.0, 1.0, 1.0, 1.0, 2.0]);
+        assert_eq!(hysteresis, 1.0);
 
-        // R3 has a single hysteresis
+        // Not read (sealed), or the 24 bytes an earlier version read from
+        // the R4 address, which are R3 Elevated Degrade settings
+        assert!(temp_range_thresholds(&BatteryData::default()).is_none());
         let data = BatteryData {
-            temp_ranges: encode(&[2732, 2852, 2932, 2982, 3032, 3282, 10]),
+            temp_ranges: encode(&[0x5A0E, 4000, 10000, 0x685A, 0x3310, 0, 0, 0, 0, 0, 0, 0]),
             ..Default::default()
         };
-        assert_eq!(temp_range_thresholds(&data).unwrap().1, [1.0]);
-
-        // Not read (sealed) or unknown layout
-        assert!(temp_range_thresholds(&BatteryData::default()).is_none());
+        assert!(temp_range_thresholds(&data).is_none());
     }
 
     #[test]
