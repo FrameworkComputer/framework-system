@@ -1634,6 +1634,8 @@ const KNOWN_TEMP_RANGES: &[(&str, &str, [i16; 7])] = &[
         "FRANDBAT01",
         [2732, 2932, 3182, 3182, 3252, 3282, 10],
     ),
+    // FW 03.09: 0, 10, 25, 35, 45, 60C, 0C
+    ("ATC", "FRANEDA", [2732, 2832, 2982, 3082, 3182, 3332, 0]),
 ];
 
 /// Temperature above which time spent counts as aging the battery faster
@@ -3124,6 +3126,19 @@ mod tests {
         for (t, e) in ranges.thresholds.iter().zip(expected) {
             assert!((t - e).abs() < 0.01, "{} != {}", t, e);
         }
+        assert!(!ranges.from_battery);
+
+        let data = BatteryData {
+            manufacturer_name: "ATC".to_string(),
+            device_name: "FRANEDA".to_string(),
+            ..Default::default()
+        };
+        let ranges = temp_range_thresholds(&data).unwrap();
+        let expected = [0.0, 10.0, 25.0, 35.0, 45.0, 60.0];
+        for (t, e) in ranges.thresholds.iter().zip(expected) {
+            assert!((t - e).abs() < 0.01, "{} != {}", t, e);
+        }
+        assert_eq!(ranges.hysteresis, 0.0);
         assert!(!ranges.from_battery);
 
         // Not read (sealed), or the 24 bytes an earlier version read from
