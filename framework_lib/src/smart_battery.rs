@@ -1628,27 +1628,27 @@ const TEMP_RANGES: [&str; 7] = ["UT", "LT", "STL", "RT", "STH", "HT", "OT"];
 /// The EC's battery config only has the outer limits (T1, T4) as
 /// charging_min_c and charging_max_c, so the others must come from the pack.
 const KNOWN_TEMP_RANGES: &[(&str, &str, [i16; 7])] = &[
-    // FW 03.09: 0, 20, 45, 45, 52, 55C, 1C
+    // 85Wh, FW 03.09: 0, 20, 45, 45, 52, 55C, 1C
     (
         "NVT",
         "FRANDBAT01",
         [2732, 2932, 3182, 3182, 3252, 3282, 10],
     ),
-    // FW 03.09: 0, 20, 45, 45, 45, 55C, 1C
+    // 61Wh, FW 03.09: 0, 20, 45, 45, 45, 55C, 1C
     (
         "NVT",
         "FRANGWAT01",
         [2732, 2932, 3182, 3182, 3182, 3282, 10],
     ),
-    // FW 03.09: 0, 20, 45, 45, 45, 55C, 1C
+    // 55Wh, FW 03.09: 0, 20, 45, 45, 45, 55C, 1C
     (
         "NVT",
         "Framework Laptop",
         [2732, 2932, 3182, 3182, 3182, 3282, 10],
     ),
-    // FW 03.09: 0, 10, 25, 35, 45, 60C, 0C
+    // 74Wh, FW 03.09: 0, 10, 25, 35, 45, 60C, 0C
     ("ATC", "FRANEDA", [2732, 2832, 2982, 3082, 3182, 3332, 0]),
-    // FW 03.09: 0, 10, 10, 45, 60, 60C, 0C
+    // 50Wh, FW 03.09: 0, 10, 10, 45, 60, 60C, 0C
     ("ATC", "FRANDZG", [2732, 2832, 2832, 3182, 3332, 3332, 0]),
 ];
 
