@@ -1636,6 +1636,9 @@ const KNOWN_TEMP_RANGES: &[(&str, &str, [i16; 7])] = &[
     ),
 ];
 
+/// Temperature above which time spent counts as aging the battery faster
+const HOT_TEMP_C: f32 = 45.0;
+
 struct TempRanges {
     /// Thresholds in C, in ascending order (T1, T2, T5, T6, T3, T4),
     /// which separate the TEMP_RANGES
@@ -2783,14 +2786,27 @@ pub fn health_findings(data: &BatteryData) -> Vec<Finding> {
     // Usage: high temperature and high charge speed up aging
     if let Some(hours) = lifetime_temp_soc_hours(data) {
         let total: f64 = hours.iter().flatten().sum();
-        // HT and OT rows
-        let hot: f64 = hours[5..].iter().flatten().sum();
+        // With known thresholds, count the ranges starting at 45C or above.
+        // Our packs reduce charging above 45C (T5/T6) and the EC doesn't
+        // start charging above 45C on most packs.
+        // Otherwise fall back to the HT and OT rows.
+        let (hot_rows, description) = match temp_range_thresholds(data) {
+            Some(ranges) => (
+                (1..TEMP_RANGES.len())
+                    .filter(|&i| ranges.thresholds[i - 1] >= HOT_TEMP_C)
+                    .collect::<Vec<_>>(),
+                format!("above {:.0}C", HOT_TEMP_C),
+            ),
+            None => (vec![5, 6], "in high temperature ranges".to_string()),
+        };
+        let hot: f64 = hot_rows.iter().flat_map(|&i| hours[i].iter()).sum();
         if total > 0.0 && hot / total >= 0.05 {
             add(
                 Severity::Warning,
                 format!(
-                    "Spent {:.0}% of the time in high temperature ranges",
-                    hot / total * 100.0
+                    "Spent {:.0}% of the time {}",
+                    hot / total * 100.0,
+                    description
                 ),
             );
         }
@@ -3305,6 +3321,21 @@ mod tests {
         assert_eq!(
             messages(&data, Severity::Warning),
             ["Spent 73% of the time above 90% charge, consider setting a charge limit"]
+        );
+
+        // 1000h in STH (>=60% charge), which is 45-52C on FRANDBAT01
+        let mut data = healthy_data();
+        data.lifetime_temp_soc[4][12..16].copy_from_slice(&(1000 * 3600u32).to_le_bytes());
+        // Unknown thresholds: Only HT and OT count as hot
+        assert!(messages(&data, Severity::Warning).is_empty());
+        data.manufacturer_name = "NVT".to_string();
+        data.device_name = "FRANDBAT01".to_string();
+        let warnings = messages(&data, Severity::Warning);
+        assert_eq!(warnings.len(), 1, "{:?}", warnings);
+        assert!(
+            warnings[0].starts_with("Spent ") && warnings[0].ends_with("% of the time above 45C"),
+            "{}",
+            warnings[0]
         );
     }
 
