@@ -43,6 +43,25 @@ pub struct BatteryData {
     pub design_capacity: u16,
     pub design_voltage: u16,
     pub device_chemistry: String,
+    // Optional registers (None if the gauge refused them or the dump predates them)
+    pub remaining_capacity_alarm: Option<u16>,
+    pub remaining_time_alarm: Option<u16>,
+    pub max_error: Option<u16>,
+    pub run_time_to_empty: Option<u16>,
+    pub avg_time_to_empty: Option<u16>,
+    pub avg_time_to_full: Option<u16>,
+    pub specification_info: Option<u16>,
+    pub btp_discharge_set: Option<u16>,
+    pub btp_charge_set: Option<u16>,
+    pub soh_percent: Option<u16>,
+    pub max_turbo_power: Option<u16>,
+    pub sus_turbo_power: Option<u16>,
+    pub turbo_pack_r: Option<u16>,
+    pub turbo_sys_r: Option<u16>,
+    pub turbo_edv: Option<u16>,
+    pub max_turbo_current: Option<u16>,
+    pub sus_turbo_current: Option<u16>,
+    pub manufacturer_info: String,
     // ManufacturerAccess data (may be empty if the gauge refused it)
     pub state_of_health: Vec<u8>,
     pub operation_status: u32,
@@ -93,6 +112,31 @@ impl BatteryData {
         writeln!(file, "design_capacity={:04X}", self.design_capacity)?;
         writeln!(file, "design_voltage={:04X}", self.design_voltage)?;
         writeln!(file, "device_chemistry={}", self.device_chemistry)?;
+        let optional = [
+            ("remaining_capacity_alarm", self.remaining_capacity_alarm),
+            ("remaining_time_alarm", self.remaining_time_alarm),
+            ("max_error", self.max_error),
+            ("run_time_to_empty", self.run_time_to_empty),
+            ("avg_time_to_empty", self.avg_time_to_empty),
+            ("avg_time_to_full", self.avg_time_to_full),
+            ("specification_info", self.specification_info),
+            ("btp_discharge_set", self.btp_discharge_set),
+            ("btp_charge_set", self.btp_charge_set),
+            ("soh_percent", self.soh_percent),
+            ("max_turbo_power", self.max_turbo_power),
+            ("sus_turbo_power", self.sus_turbo_power),
+            ("turbo_pack_r", self.turbo_pack_r),
+            ("turbo_sys_r", self.turbo_sys_r),
+            ("turbo_edv", self.turbo_edv),
+            ("max_turbo_current", self.max_turbo_current),
+            ("sus_turbo_current", self.sus_turbo_current),
+        ];
+        for (key, value) in optional {
+            if let Some(value) = value {
+                writeln!(file, "{}={:04X}", key, value)?;
+            }
+        }
+        writeln!(file, "manufacturer_info={}", self.manufacturer_info)?;
         writeln!(
             file,
             "state_of_health={}",
@@ -182,6 +226,42 @@ impl BatteryData {
                         data.design_voltage = u16::from_str_radix(value, 16).unwrap_or(0)
                     }
                     "device_chemistry" => data.device_chemistry = value.to_string(),
+                    "remaining_capacity_alarm" => {
+                        data.remaining_capacity_alarm = u16::from_str_radix(value, 16).ok()
+                    }
+                    "remaining_time_alarm" => {
+                        data.remaining_time_alarm = u16::from_str_radix(value, 16).ok()
+                    }
+                    "max_error" => data.max_error = u16::from_str_radix(value, 16).ok(),
+                    "run_time_to_empty" => {
+                        data.run_time_to_empty = u16::from_str_radix(value, 16).ok()
+                    }
+                    "avg_time_to_empty" => {
+                        data.avg_time_to_empty = u16::from_str_radix(value, 16).ok()
+                    }
+                    "avg_time_to_full" => {
+                        data.avg_time_to_full = u16::from_str_radix(value, 16).ok()
+                    }
+                    "specification_info" => {
+                        data.specification_info = u16::from_str_radix(value, 16).ok()
+                    }
+                    "btp_discharge_set" => {
+                        data.btp_discharge_set = u16::from_str_radix(value, 16).ok()
+                    }
+                    "btp_charge_set" => data.btp_charge_set = u16::from_str_radix(value, 16).ok(),
+                    "soh_percent" => data.soh_percent = u16::from_str_radix(value, 16).ok(),
+                    "max_turbo_power" => data.max_turbo_power = u16::from_str_radix(value, 16).ok(),
+                    "sus_turbo_power" => data.sus_turbo_power = u16::from_str_radix(value, 16).ok(),
+                    "turbo_pack_r" => data.turbo_pack_r = u16::from_str_radix(value, 16).ok(),
+                    "turbo_sys_r" => data.turbo_sys_r = u16::from_str_radix(value, 16).ok(),
+                    "turbo_edv" => data.turbo_edv = u16::from_str_radix(value, 16).ok(),
+                    "max_turbo_current" => {
+                        data.max_turbo_current = u16::from_str_radix(value, 16).ok()
+                    }
+                    "sus_turbo_current" => {
+                        data.sus_turbo_current = u16::from_str_radix(value, 16).ok()
+                    }
+                    "manufacturer_info" => data.manufacturer_info = value.to_string(),
                     "state_of_health" => data.state_of_health = hex_decode(value),
                     "operation_status" => {
                         data.operation_status = u32::from_str_radix(value, 16).unwrap_or(0)
@@ -264,6 +344,30 @@ enum SmartBatReg {
     CellVoltage3 = 0x3D,
     CellVoltage2 = 0x3E,
     CellVoltage1 = 0x3F,
+}
+
+/// Optional SBS registers, readable in SEALED mode on bq40z50.
+/// Not all of them exist on every firmware revision.
+#[repr(u16)]
+enum OptionalReg {
+    RemainingCapacityAlarm = 0x01,
+    RemainingTimeAlarm = 0x02,
+    MaxError = 0x0C,
+    RunTimeToEmpty = 0x11,
+    AverageTimeToEmpty = 0x12,
+    AverageTimeToFull = 0x13,
+    SpecificationInfo = 0x1A,
+    BtpDischargeSet = 0x4A,
+    BtpChargeSet = 0x4B,
+    StateOfHealth = 0x4F,
+    MaxTurboPwr = 0x59,
+    SusTurboPwr = 0x5A,
+    TurboPackR = 0x5B,
+    TurboSysR = 0x5C,
+    TurboEdv = 0x5D,
+    MaxTurboCurr = 0x5E,
+    SusTurboCurr = 0x5F,
+    ManufacturerInfo = 0x70,
 }
 
 /// ManufacturerAccess sub-commands, read through ManufacturerBlockAccess (0x44)
@@ -1113,6 +1217,28 @@ impl SmartBattery {
         data.design_voltage = self.read_i16(ec, SmartBatReg::DesignVoltage as u16)?;
         data.device_chemistry = self.read_string(ec, SmartBatReg::DeviceChemistry as u16)?;
 
+        let read_opt = |reg: OptionalReg| self.read_i16(ec, reg as u16).ok();
+        data.remaining_capacity_alarm = read_opt(OptionalReg::RemainingCapacityAlarm);
+        data.remaining_time_alarm = read_opt(OptionalReg::RemainingTimeAlarm);
+        data.max_error = read_opt(OptionalReg::MaxError);
+        data.run_time_to_empty = read_opt(OptionalReg::RunTimeToEmpty);
+        data.avg_time_to_empty = read_opt(OptionalReg::AverageTimeToEmpty);
+        data.avg_time_to_full = read_opt(OptionalReg::AverageTimeToFull);
+        data.specification_info = read_opt(OptionalReg::SpecificationInfo);
+        data.btp_discharge_set = read_opt(OptionalReg::BtpDischargeSet);
+        data.btp_charge_set = read_opt(OptionalReg::BtpChargeSet);
+        data.soh_percent = read_opt(OptionalReg::StateOfHealth);
+        data.max_turbo_power = read_opt(OptionalReg::MaxTurboPwr);
+        data.sus_turbo_power = read_opt(OptionalReg::SusTurboPwr);
+        data.turbo_pack_r = read_opt(OptionalReg::TurboPackR);
+        data.turbo_sys_r = read_opt(OptionalReg::TurboSysR);
+        data.turbo_edv = read_opt(OptionalReg::TurboEdv);
+        data.max_turbo_current = read_opt(OptionalReg::MaxTurboCurr);
+        data.sus_turbo_current = read_opt(OptionalReg::SusTurboCurr);
+        data.manufacturer_info = self
+            .read_string(ec, OptionalReg::ManufacturerInfo as u16)
+            .unwrap_or_default();
+
         if let Some(key) = unseal_key {
             self.unseal(ec, (key >> 16) as u16, key as u16)?;
 
@@ -1212,6 +1338,19 @@ pub fn display_battery_data(data: &BatteryData) {
     if !data.device_chemistry.is_empty() {
         println!("Chemistry:     {}", data.device_chemistry);
     }
+    if !data.manufacturer_info.is_empty() {
+        println!("Manuf Info:    {}", data.manufacturer_info);
+    }
+    if let Some(spec) = data.specification_info {
+        // Version in bits 4-7, revision in bits 0-3
+        let version = match (spec >> 4) & 0x0F {
+            1 => "1.0",
+            2 => "1.1",
+            3 => "1.1 with PEC",
+            _ => "Unknown",
+        };
+        println!("SBS Version:   {} (Rev {})", version, spec & 0x0F);
+    }
     if data.firmware_version.len() >= 6 {
         // MAC 0x0002 response: [subcmd_echo(2), device_num(2), fw_ver(2), build(2), ...]
         // Unlike other MAC responses, these fields are big endian (DDddVVvvBBbb in the TRM).
@@ -1274,8 +1413,27 @@ pub fn display_battery_data(data: &BatteryData) {
         avg_current_ma as f32 / 1000.0
     );
 
+    // 65535 means not charging/discharging
+    let minutes = |time: Option<u16>| time.filter(|&t| t != 0xFFFF);
+    if let Some(time) = minutes(data.run_time_to_empty) {
+        let avg = minutes(data.avg_time_to_empty)
+            .map(|avg| format!(" (avg {}min)", avg))
+            .unwrap_or_default();
+        println!("Time to Empty: {}min{}", time, avg);
+    }
+    if let Some(time) = minutes(data.avg_time_to_full) {
+        println!("Time to Full:  {}min", time);
+    }
+
     // Charge state - check CAPACITY_MODE (bit 15 of mode)
     let capacity_10mwh = data.mode & 0x8000 != 0;
+    let fmt_capacity = |cap: u16| {
+        if capacity_10mwh {
+            format!("{:.2}Wh", cap as f32 / 100.0)
+        } else {
+            format!("{}mAh", cap)
+        }
+    };
     if capacity_10mwh {
         println!(
             "Charge:        {}% ({:.2} / {:.2} Wh)",
@@ -1299,6 +1457,22 @@ pub fn display_battery_data(data: &BatteryData) {
             data.design_capacity,
             data.design_voltage / 1000,
             data.design_voltage % 1000
+        );
+    }
+    if let Some(soh) = data.soh_percent {
+        println!("Health:        {}% of design capacity", soh);
+    }
+    if let Some(max_error) = data.max_error {
+        println!("Max Error:     {}%", max_error);
+    }
+    if let (Some(cap), Some(time)) = (data.remaining_capacity_alarm, data.remaining_time_alarm) {
+        println!("Alarms:        Below {} or {}min", fmt_capacity(cap), time);
+    }
+    if let (Some(dsg), Some(chg)) = (data.btp_discharge_set, data.btp_charge_set) {
+        println!(
+            "Trip Points:   Discharge {}, Charge {}",
+            fmt_capacity(dsg),
+            fmt_capacity(chg)
         );
     }
 
@@ -1326,6 +1500,44 @@ pub fn display_battery_data(data: &BatteryData) {
     }
 
     println!("Cycle Count:   {}", data.cycle_count);
+
+    // Turbo (peak power) capability. The gauge reports discharge as negative.
+    if let (Some(max_pwr), Some(sus_pwr)) = (data.max_turbo_power, data.sus_turbo_power) {
+        println!("Turbo:");
+        println!(
+            "  Max Power (10ms):       {:.2}W",
+            (max_pwr as i16).unsigned_abs() as f32 / 100.0
+        );
+        println!(
+            "  Sustained Power (10s):  {:.2}W",
+            (sus_pwr as i16).unsigned_abs() as f32 / 100.0
+        );
+        if let Some(cur) = data.max_turbo_current {
+            println!(
+                "  Max Current:            {:.3}A",
+                (cur as i16).unsigned_abs() as f32 / 1000.0
+            );
+        }
+        if let Some(cur) = data.sus_turbo_current {
+            println!(
+                "  Sustained Current:      {:.3}A",
+                (cur as i16).unsigned_abs() as f32 / 1000.0
+            );
+        }
+        if let Some(r) = data.turbo_pack_r {
+            println!("  Pack Resistance:        {}mOhm", r);
+        }
+        if let Some(r) = data.turbo_sys_r {
+            println!("  System Resistance:      {}mOhm", r);
+        }
+        if let Some(edv) = data.turbo_edv {
+            println!(
+                "  Min System Voltage:     {}.{:03}V",
+                edv / 1000,
+                edv % 1000
+            );
+        }
+    }
 
     // ManufacturerAccess status and lifetime data
     if !data.state_of_health.is_empty() {
@@ -1949,6 +2161,26 @@ mod tests {
         assert!(decode_safety_status(1 << 19).is_empty());
         // Shared bit decodes the same in both
         assert_eq!(decode_safety_alert(1 << 0), decode_safety_status(1 << 0));
+    }
+
+    #[test]
+    fn test_optional_fields_roundtrip() {
+        let data = BatteryData {
+            max_error: Some(1),
+            max_turbo_power: Some(0xD3A8),
+            manufacturer_info: "FRANDBAT".to_string(),
+            ..Default::default()
+        };
+        let path = std::env::temp_dir().join("framework_battery_optional_roundtrip.txt");
+        data.write_to_file(&path).unwrap();
+        let read = BatteryData::read_from_file(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        assert_eq!(read.max_error, Some(1));
+        assert_eq!(read.max_turbo_power, Some(0xD3A8));
+        assert_eq!(read.manufacturer_info, "FRANDBAT");
+        // Missing from the dump, e.g. an older one, stays None
+        assert_eq!(read.run_time_to_empty, None);
     }
 
     #[test]
