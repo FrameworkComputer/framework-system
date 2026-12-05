@@ -2060,6 +2060,15 @@ pub fn run_with_args(args: &Cli, _allupdate: bool) -> i32 {
             return 1;
         }
     } else if args.test_retimer {
+        if let Some(platform) = smbios::get_platform() {
+            if !platform_has_retimer_fw(Some(platform)) && !args.force {
+                error!(
+                    "This platform ({:?}) has no retimers with updatable firmware; running --test-retimer can leave PD controllers stuck in update mode. Pass --force to run anyway.",
+                    platform
+                );
+                return 1;
+            }
+        }
         println!("Retimer Self-Test");
         if let Err(err) = selftest_retimer(&ec) {
             println!("  Failed: {:?}", err);
@@ -2760,11 +2769,33 @@ fn selftest(ec: &CrosEc) -> Option<()> {
 //   - Parade Retimer
 // - Framework Desktop
 //   - Parade Retimer on both back ports (with firmware)
+/// Whether the platform has retimers with updatable firmware.
+///
+/// Framework Laptop 12 (13th Gen Intel) and AMD Ryzen 7040 platforms have no
+/// updatable retimer firmware. Notably on Laptop 12 (13th Gen), calling
+/// `EC_CMD_BB_RETIMER_CONTROL` latches PD controller 0 into update mode across
+/// warm reboots (#375).
+fn platform_has_retimer_fw(platform: Option<Platform>) -> bool {
+    !matches!(
+        platform,
+        Some(
+            Platform::Framework12IntelGen13
+                | Platform::Framework13Amd7080
+                | Platform::Framework16Amd7080
+        )
+    )
+}
+
 fn selftest_retimer(ec: &CrosEc) -> EcResult<()> {
     // TODO: Make sure that it can work for the NVIDIA dGPU retimer and increase to 3
     for i in 0..2 {
         let update_mode = ec.retimer_in_fwupd_mode(i);
-        if update_mode == Err(EcError::Response(EcResponseStatus::InvalidParameter)) {
+        if matches!(
+            update_mode,
+            Err(EcError::Response(
+                EcResponseStatus::InvalidParameter | EcResponseStatus::InvalidCommand
+            ))
+        ) {
             if i == 0 {
                 println!("  Retimer status not supported on this platform. Cannot test");
             }
@@ -2772,30 +2803,22 @@ fn selftest_retimer(ec: &CrosEc) -> EcResult<()> {
             // e.g. the desktop only has one for both back ports
             return Ok(());
         }
+        let in_update_mode = update_mode?;
         println!("  Retimers on PD Controller {}", i);
-        println!(
-            "    In update mode: {:?}",
-            ec.retimer_in_fwupd_mode(i).unwrap()
-        );
-        if update_mode? {
+        println!("    In update mode: {:?}", in_update_mode);
+        if in_update_mode {
             println!("      Disabling it to start test.");
             ec.retimer_enable_fwupd(i, false)?;
         }
 
         println!("    Enabling update mode");
         let success = ec.retimer_enable_fwupd(i, true);
-        println!(
-            "    In update mode: {:?}",
-            ec.retimer_in_fwupd_mode(i).unwrap()
-        );
+        println!("    In update mode: {:?}", ec.retimer_in_fwupd_mode(i)?);
 
         println!("    Disabling update mode");
         ec.retimer_enable_fwupd(i, false)?;
         os_specific::sleep(100);
-        println!(
-            "    In update mode: {:?}",
-            ec.retimer_in_fwupd_mode(i).unwrap()
-        );
+        println!("    In update mode: {:?}", ec.retimer_in_fwupd_mode(i)?);
         success?;
     }
     Ok(())
@@ -3250,4 +3273,41 @@ fn handle_fp_brightness(ec: &CrosEc, maybe_brightness: Option<u8>) -> EcResult<(
     println!("  Brightness: {}%", brightness);
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_platform_has_retimer_fw() {
+        // Platforms with no updatable retimer firmware
+        assert!(!platform_has_retimer_fw(Some(
+            Platform::Framework12IntelGen13
+        )));
+        assert!(!platform_has_retimer_fw(Some(Platform::Framework13Amd7080)));
+        assert!(!platform_has_retimer_fw(Some(Platform::Framework16Amd7080)));
+
+        // Platforms with Intel or Parade retimer firmware
+        assert!(platform_has_retimer_fw(Some(
+            Platform::Framework12IntelCore3
+        )));
+        assert!(platform_has_retimer_fw(Some(Platform::IntelGen11)));
+        assert!(platform_has_retimer_fw(Some(Platform::IntelGen12)));
+        assert!(platform_has_retimer_fw(Some(Platform::IntelGen13)));
+        assert!(platform_has_retimer_fw(Some(Platform::IntelCoreUltra1)));
+        assert!(platform_has_retimer_fw(Some(Platform::IntelCoreUltra3)));
+        assert!(platform_has_retimer_fw(Some(Platform::Framework13AmdAi300)));
+        assert!(platform_has_retimer_fw(Some(Platform::Framework16AmdAi300)));
+        assert!(platform_has_retimer_fw(Some(
+            Platform::FrameworkDesktopAmdAiMax300
+        )));
+        assert!(platform_has_retimer_fw(Some(
+            Platform::FrameworkDesktopAmdAiMax400
+        )));
+
+        // Unknown / generic platforms fall through to the EC check
+        assert!(platform_has_retimer_fw(None));
+        assert!(platform_has_retimer_fw(Some(Platform::UnknownSystem)));
+    }
 }
