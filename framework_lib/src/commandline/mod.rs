@@ -767,7 +767,7 @@ fn print_versions(ec: &CrosEc) {
         println!("  Unknown")
     }
 
-    let has_retimer = matches!(
+    let has_intel_retimer = matches!(
         smbios::get_platform(),
         Some(Platform::IntelGen11)
             | Some(Platform::IntelGen12)
@@ -801,7 +801,7 @@ fn print_versions(ec: &CrosEc) {
             }
         }
     }
-    if has_retimer {
+    if has_intel_retimer {
         println!("Intel Retimers");
         if let Some(fw_version) = left_retimer {
             println!("  Left:           0x{:X} ({})", fw_version, fw_version);
@@ -2060,6 +2060,14 @@ pub fn run_with_args(args: &Cli, _allupdate: bool) -> i32 {
             return 1;
         }
     } else if args.test_retimer {
+        let platform = smbios::get_platform();
+        if !platform_has_retimer_fw(platform) && !args.force {
+            error!(
+                "This platform ({:?}) has no retimers with updatable firmware; running --test-retimer can leave PD controllers stuck in update mode. Pass --force to run anyway.",
+                platform
+            );
+            return 1;
+        }
         println!("Retimer Self-Test");
         if let Err(err) = selftest_retimer(&ec) {
             println!("  Failed: {:?}", err);
@@ -2736,35 +2744,46 @@ fn selftest(ec: &CrosEc) -> Option<()> {
     Some(())
 }
 
-// Platforms that have Retimers
-// Retimer I2C is always connected to the CPU, except for the Framework Laptop 16 dGPU retimer.
-//
-// - Framework Laptop 12
-//   - No Retimer, only retimer for both left ports (no firmware)
-// - Framework Laptop 13 Intel
-//   - One Intel retimer for each port (with firmware)
-// - Framework Laptop 13 AMD 7040
-//   - Kandou Retimer on top two ports (no firmware)
-//   - Analogix Retimer on bottom two ports (no firmware)
-// - Framework Laptop 13 AMD AI 300
-//   - Parade Retimer on top two ports (with firmware)
-//   - Analogix Retimer on bottom two ports (no firmware)
-// - Framework Laptop 16 AMD 7040
-//   - Kandou Retimer on top two ports (no firmware)
-//   - Analogix Retimer on lower and middle left ports (no firmware)
-// - Framework Laptop 16 AMD AI 300
-//   - Parade Retimer on top two ports (with firmware)
-// - Framework Laptop 16 AMD dGPU
-//   - None
-// - Framework Laptop 16 NVIDIA dGPU
-//   - Parade Retimer
-// - Framework Desktop
-//   - Parade Retimer on both back ports (with firmware)
+/// Whether the platform has retimers with updatable firmware
+fn platform_has_retimer_fw(platform: Option<Platform>) -> bool {
+    match platform {
+        // Only retimer for both left ports, no firmware
+        Some(Platform::Framework12IntelGen13) => false,
+        // One Intel retimer for each port that supports Thunderbolt
+        Some(Platform::Framework12IntelCore3)
+        | Some(Platform::IntelGen11)
+        | Some(Platform::IntelGen12)
+        | Some(Platform::IntelGen13)
+        | Some(Platform::IntelCoreUltra1)
+        | Some(Platform::IntelCoreUltra3) => true,
+        // Kandou retimer on back two ports, Analogix on the others, no firmware
+        Some(Platform::Framework13Amd7080) | Some(Platform::Framework16Amd7080) => false,
+        // Parade retimer on top two ports
+        Some(Platform::Framework13AmdAi300) | Some(Platform::Framework16AmdAi300) => true,
+        // Parade retimer on both back ports
+        Some(Platform::FrameworkDesktopAmdAiMax300)
+        | Some(Platform::FrameworkDesktopAmdAiMax400) => true,
+        // Default to true, so that unreleased hardware that is not defined here, can be tested
+        Some(Platform::GenericFramework(..)) | Some(Platform::UnknownSystem) | None => {
+            warn!(
+                "Unknown platform ({:?}), assuming it has retimer firmware",
+                platform
+            );
+            true
+        }
+    }
+}
+
 fn selftest_retimer(ec: &CrosEc) -> EcResult<()> {
     // TODO: Make sure that it can work for the NVIDIA dGPU retimer and increase to 3
     for i in 0..2 {
         let update_mode = ec.retimer_in_fwupd_mode(i);
-        if update_mode == Err(EcError::Response(EcResponseStatus::InvalidParameter)) {
+        if matches!(
+            update_mode,
+            Err(EcError::Response(
+                EcResponseStatus::InvalidParameter | EcResponseStatus::InvalidCommand
+            ))
+        ) {
             if i == 0 {
                 println!("  Retimer status not supported on this platform. Cannot test");
             }
@@ -2772,30 +2791,23 @@ fn selftest_retimer(ec: &CrosEc) -> EcResult<()> {
             // e.g. the desktop only has one for both back ports
             return Ok(());
         }
+        let in_update_mode = update_mode?;
         println!("  Retimers on PD Controller {}", i);
-        println!(
-            "    In update mode: {:?}",
-            ec.retimer_in_fwupd_mode(i).unwrap()
-        );
-        if update_mode? {
+        println!("    In update mode: {:?}", in_update_mode);
+        if in_update_mode {
             println!("      Disabling it to start test.");
             ec.retimer_enable_fwupd(i, false)?;
         }
 
         println!("    Enabling update mode");
         let success = ec.retimer_enable_fwupd(i, true);
-        println!(
-            "    In update mode: {:?}",
-            ec.retimer_in_fwupd_mode(i).unwrap()
-        );
+        // Don't return early here, must always try to disable update mode again
+        println!("    In update mode: {:?}", ec.retimer_in_fwupd_mode(i));
 
         println!("    Disabling update mode");
         ec.retimer_enable_fwupd(i, false)?;
         os_specific::sleep(100);
-        println!(
-            "    In update mode: {:?}",
-            ec.retimer_in_fwupd_mode(i).unwrap()
-        );
+        println!("    In update mode: {:?}", ec.retimer_in_fwupd_mode(i)?);
         success?;
     }
     Ok(())
