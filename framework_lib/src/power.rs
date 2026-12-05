@@ -594,6 +594,23 @@ pub struct ApThrottleInfo {
     pub hard: bool,
 }
 
+fn decode_ap_throttle(res: EcResult<EcResponseGetApThrottleStatus>) -> Option<ApThrottleInfo> {
+    match res {
+        Ok(throttle) => Some(ApThrottleInfo {
+            soft: throttle.soft_ap_throttle == 1,
+            hard: throttle.hard_ap_throttle == 1,
+        }),
+        Err(EcError::Response(EcResponseStatus::InvalidCommand)) => {
+            debug!("AP throttle status host command not supported by EC firmware");
+            None
+        }
+        Err(err) => {
+            warn!("Failed to read AP throttle status: {:?}", err);
+            None
+        }
+    }
+}
+
 /// Read temperatures, fan speeds and AP throttle status from the EC
 pub fn get_thermal(ec: &CrosEc) -> EcResult<ThermalInfo> {
     let temps = ec
@@ -641,13 +658,7 @@ pub fn get_thermal(ec: &CrosEc) -> EcResult<ThermalInfo> {
         });
     }
 
-    let throttle = ec
-        .get_ap_throttle_status()
-        .ok()
-        .map(|throttle| ApThrottleInfo {
-            soft: throttle.soft_ap_throttle == 1,
-            hard: throttle.hard_ap_throttle == 1,
-        });
+    let throttle = decode_ap_throttle(ec.get_ap_throttle_status());
 
     Ok(ThermalInfo {
         sensors,
@@ -690,12 +701,12 @@ pub fn print_thermal(ec: &CrosEc) {
         }
     }
 
-    println!("  AP Throttle Status");
     if let Some(throttle) = info.throttle {
+        println!("  AP Throttle Status");
         println!("    Soft (AMD SPPT):  {:?}", throttle.soft);
         println!("    Hard (PROCHOT#):  {:?}", throttle.hard);
     } else {
-        println!("    Unknown");
+        info!("  AP Throttle Status: Not supported");
     }
 }
 
@@ -1376,5 +1387,61 @@ mod tests {
         assert_eq!(format_threshold(None), "-");
         assert_eq!(format_threshold(Some(0)), "0");
         assert_eq!(format_threshold(Some(100)), "100");
+    }
+
+    #[test]
+    fn decode_ap_throttle_supported() {
+        assert_eq!(
+            decode_ap_throttle(Ok(EcResponseGetApThrottleStatus {
+                soft_ap_throttle: 0,
+                hard_ap_throttle: 0,
+            })),
+            Some(ApThrottleInfo {
+                soft: false,
+                hard: false,
+            })
+        );
+        assert_eq!(
+            decode_ap_throttle(Ok(EcResponseGetApThrottleStatus {
+                soft_ap_throttle: 1,
+                hard_ap_throttle: 0,
+            })),
+            Some(ApThrottleInfo {
+                soft: true,
+                hard: false,
+            })
+        );
+        assert_eq!(
+            decode_ap_throttle(Ok(EcResponseGetApThrottleStatus {
+                soft_ap_throttle: 0,
+                hard_ap_throttle: 1,
+            })),
+            Some(ApThrottleInfo {
+                soft: false,
+                hard: true,
+            })
+        );
+        assert_eq!(
+            decode_ap_throttle(Ok(EcResponseGetApThrottleStatus {
+                soft_ap_throttle: 1,
+                hard_ap_throttle: 1,
+            })),
+            Some(ApThrottleInfo {
+                soft: true,
+                hard: true,
+            })
+        );
+    }
+
+    #[test]
+    fn decode_ap_throttle_unsupported_and_errors() {
+        assert_eq!(
+            decode_ap_throttle(Err(EcError::Response(EcResponseStatus::InvalidCommand))),
+            None
+        );
+        assert_eq!(
+            decode_ap_throttle(Err(EcError::DeviceError("bus error".to_string()))),
+            None
+        );
     }
 }
