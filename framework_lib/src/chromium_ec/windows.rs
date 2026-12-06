@@ -50,24 +50,24 @@ fn init() -> bool {
         Err(err) => {
             let platform = smbios::get_platform();
             match platform {
-                Some(platform @ Platform::IntelGen11)
-                | Some(platform @ Platform::IntelGen12)
-                | Some(platform @ Platform::IntelGen13) => {
+                Some(platform @ Platform::Laptop13IntelGen11)
+                | Some(platform @ Platform::Laptop13IntelGen12)
+                | Some(platform @ Platform::Laptop13IntelGen13) => {
                     println!("The windows driver is not enabled on {:?}.", platform);
                     println!("Please stay tuned for future BIOS and driver updates.");
                     println!();
                 }
-                Some(Platform::IntelCoreUltra1) => {
+                Some(Platform::Laptop13IntelCoreUltra1) => {
                     println!("The windows driver has been enabled since BIOS 3.06.");
                     println!("Please install the latest BIOS and drivers");
                     println!();
                 }
-                Some(Platform::Framework13Amd7080) => {
+                Some(Platform::Laptop13Amd7080) => {
                     println!("The windows driver has been enabled since BIOS 3.16.");
                     println!("Please install the latest BIOS and drivers");
                     println!();
                 }
-                Some(Platform::Framework16Amd7080) => {
+                Some(Platform::Laptop16Amd7080) => {
                     println!("The windows driver has been enabled since BIOS 3.06.");
                     println!("Please install the latest BIOS and drivers");
                     println!();
