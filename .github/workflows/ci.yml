@@ -1,9 +1,12 @@
 name: CI
 on:
   push:
+  pull_request:
 
 jobs:
   build-freebsd:
+    # Pushes to this repo already build; on pull requests only build forks
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -25,6 +28,8 @@ jobs:
           cargo build -p framework_tool
 
   build:
+    # Pushes to this repo already build; on pull requests only build forks
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     name: Build Linux
     runs-on: ubuntu-24.04
     env:
@@ -68,6 +73,8 @@ jobs:
       run: git diff --exit-code
 
   build-uefi:
+    # Pushes to this repo already build; on pull requests only build forks
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     name: Build UEFI
     runs-on: ubuntu-24.04
     env:
@@ -107,6 +114,8 @@ jobs:
         path: framework_uefi/build/x86_64-unknown-uefi/UEFI-Shell-fwk.iso
 
   test-uefi:
+    # Pushes to this repo already build; on pull requests only build forks
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     name: Test UEFI
     runs-on: ubuntu-24.04
     env:
@@ -126,6 +135,8 @@ jobs:
       run: make -C framework_uefi test
 
   build-windows:
+    # Pushes to this repo already build; on pull requests only build forks
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     name: Build Windows
     runs-on: windows-2022
     env:
@@ -170,6 +181,8 @@ jobs:
 
 
   test:
+    # Pushes to this repo already build; on pull requests only build forks
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     name: Test Suite
     runs-on: ubuntu-latest
     env:
@@ -190,6 +203,8 @@ jobs:
         run: cargo test -p framework_lib
 
   lints:
+    # Pushes to this repo already build; on pull requests only build forks
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     name: Lints
     runs-on: ubuntu-24.04
     env:
@@ -228,6 +243,8 @@ jobs:
 
   # Just make sure doc generation works
   doc:
+    # Pushes to this repo already build; on pull requests only build forks
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     name: Generate docs
     runs-on: ubuntu-24.04
     env:

@@ -4,10 +4,13 @@ on:
   push:
 #    tags:
 #      - 'v*'
+  pull_request:
   workflow_dispatch:
 
 jobs:
   build-deb:
+    # Pushes to this repo already build; on pull requests only build forks
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     name: Build .deb
     runs-on: ubuntu-24.04
 #    env:
@@ -36,6 +39,8 @@ jobs:
         path: target/debian/*.deb
 
   build-rpm:
+    # Pushes to this repo already build; on pull requests only build forks
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     name: Build .rpm
     runs-on: ubuntu-24.04
 #    env:
@@ -70,6 +75,8 @@ jobs:
         path: target/generate-rpm/*.rpm
 
   build-snap:
+    # Pushes to this repo already build; on pull requests only build forks
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     name: Build Snap
     runs-on: ubuntu-24.04
     steps:
