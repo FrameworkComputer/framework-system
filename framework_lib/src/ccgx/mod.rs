@@ -235,7 +235,7 @@ impl ControllerFirmwares {
         let active = self.active_fw();
         // On 11th Gen we modified base version instead of app version
         // And it's formatted as decimal instead of hex
-        if let Some(Platform::IntelGen11) = smbios::get_platform() {
+        if let Some(Platform::Laptop13IntelGen11) = smbios::get_platform() {
             active.base.to_dec_string()
         } else {
             active.app.to_string()

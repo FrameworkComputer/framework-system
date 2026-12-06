@@ -632,7 +632,7 @@ fn print_versions(ec: &CrosEc) {
     println!("PD Controllers");
     let ccgx_pd_vers = ccgx::get_pd_controller_versions(ec);
     if let Ok(PdVersions::RightLeft((right, left))) = ccgx_pd_vers {
-        if let Some(Platform::IntelGen11) = smbios::get_platform() {
+        if let Some(Platform::Laptop13IntelGen11) = smbios::get_platform() {
             if right.main_fw.base != right.backup_fw.base {
                 println!("  Right (01)");
                 println!(
@@ -668,7 +668,7 @@ fn print_versions(ec: &CrosEc) {
                 right.main_fw.app, right.active_fw
             );
         }
-        if let Some(Platform::IntelGen11) = smbios::get_platform() {
+        if let Some(Platform::Laptop13IntelGen11) = smbios::get_platform() {
             if left.main_fw.base != left.backup_fw.base {
                 println!("  Left  (23)");
                 println!(
@@ -746,7 +746,7 @@ fn print_versions(ec: &CrosEc) {
         debug!("  Fallback to PD Host command");
         match pd_versions {
             MainPdVersions::RightLeft((controller01, controller23)) => {
-                if let Some(Platform::IntelGen11) = smbios::get_platform() {
+                if let Some(Platform::Laptop13IntelGen11) = smbios::get_platform() {
                     println!("  Right (01):     {}", controller01.base);
                     println!("  Left  (23):     {}", controller23.base);
                 } else {
@@ -769,12 +769,12 @@ fn print_versions(ec: &CrosEc) {
 
     let has_intel_retimer = matches!(
         smbios::get_platform(),
-        Some(Platform::IntelGen11)
-            | Some(Platform::IntelGen12)
-            | Some(Platform::IntelGen13)
-            | Some(Platform::IntelCoreUltra1)
-            | Some(Platform::IntelCoreUltra3)
-            | Some(Platform::Framework12IntelCore3)
+        Some(Platform::Laptop13IntelGen11)
+            | Some(Platform::Laptop13IntelGen12)
+            | Some(Platform::Laptop13IntelGen13)
+            | Some(Platform::Laptop13IntelCoreUltra1)
+            | Some(Platform::Laptop13IntelCoreUltra3)
+            | Some(Platform::Laptop12IntelCore3)
     );
     let mut left_retimer: Option<u32> = None;
     let mut right_retimer: Option<u32> = None;
@@ -2748,21 +2748,20 @@ fn selftest(ec: &CrosEc) -> Option<()> {
 fn platform_has_retimer_fw(platform: Option<Platform>) -> bool {
     match platform {
         // Only retimer for both left ports, no firmware
-        Some(Platform::Framework12IntelGen13) => false,
+        Some(Platform::Laptop12IntelGen13) => false,
         // One Intel retimer for each port that supports Thunderbolt
-        Some(Platform::Framework12IntelCore3)
-        | Some(Platform::IntelGen11)
-        | Some(Platform::IntelGen12)
-        | Some(Platform::IntelGen13)
-        | Some(Platform::IntelCoreUltra1)
-        | Some(Platform::IntelCoreUltra3) => true,
+        Some(Platform::Laptop12IntelCore3)
+        | Some(Platform::Laptop13IntelGen11)
+        | Some(Platform::Laptop13IntelGen12)
+        | Some(Platform::Laptop13IntelGen13)
+        | Some(Platform::Laptop13IntelCoreUltra1)
+        | Some(Platform::Laptop13IntelCoreUltra3) => true,
         // Kandou retimer on back two ports, Analogix on the others, no firmware
-        Some(Platform::Framework13Amd7080) | Some(Platform::Framework16Amd7080) => false,
+        Some(Platform::Laptop13Amd7080) | Some(Platform::Laptop16Amd7080) => false,
         // Parade retimer on top two ports
-        Some(Platform::Framework13AmdAi300) | Some(Platform::Framework16AmdAi300) => true,
+        Some(Platform::Laptop13AmdAi300) | Some(Platform::Laptop16AmdAi300) => true,
         // Parade retimer on both back ports
-        Some(Platform::FrameworkDesktopAmdAiMax300)
-        | Some(Platform::FrameworkDesktopAmdAiMax400) => true,
+        Some(Platform::DesktopAmdAiMax300) | Some(Platform::DesktopAmdAiMax400) => true,
         // Default to true, so that unreleased hardware that is not defined here, can be tested
         Some(Platform::GenericFramework(..)) | Some(Platform::UnknownSystem) | None => {
             warn!(

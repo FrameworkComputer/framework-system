@@ -68,46 +68,41 @@ impl PdPort {
             (Platform::GenericFramework((_, _, back), _), PdPort::Back) => *back,
             // Framework AMD Platforms (CCG8)
             (
-                Platform::Framework13Amd7080
-                | Platform::Framework13AmdAi300
-                | Platform::Framework16Amd7080
-                | Platform::IntelCoreUltra3
-                | Platform::Framework16AmdAi300,
+                Platform::Laptop13Amd7080
+                | Platform::Laptop13AmdAi300
+                | Platform::Laptop16Amd7080
+                | Platform::Laptop13IntelCoreUltra3
+                | Platform::Laptop16AmdAi300,
                 PdPort::Right01,
             ) => 0x42,
             (
-                Platform::Framework13Amd7080
-                | Platform::Framework13AmdAi300
-                | Platform::Framework16Amd7080
-                | Platform::Framework16AmdAi300,
+                Platform::Laptop13Amd7080
+                | Platform::Laptop13AmdAi300
+                | Platform::Laptop16Amd7080
+                | Platform::Laptop16AmdAi300,
                 PdPort::Left23,
             ) => 0x40,
-            (Platform::Framework16Amd7080 | Platform::Framework16AmdAi300, PdPort::Back) => 0x42,
-            (
-                Platform::FrameworkDesktopAmdAiMax300 | Platform::FrameworkDesktopAmdAiMax400,
-                PdPort::Back,
-            ) => 0x08,
-            (Platform::FrameworkDesktopAmdAiMax300 | Platform::FrameworkDesktopAmdAiMax400, _) => {
-                unsupported?
-            }
+            (Platform::Laptop16Amd7080 | Platform::Laptop16AmdAi300, PdPort::Back) => 0x42,
+            (Platform::DesktopAmdAiMax300 | Platform::DesktopAmdAiMax400, PdPort::Back) => 0x08,
+            (Platform::DesktopAmdAiMax300 | Platform::DesktopAmdAiMax400, _) => unsupported?,
             // Framework Intel Platforms (CCG5 and CCG6)
             (
-                Platform::Framework12IntelGen13
-                | Platform::Framework12IntelCore3
-                | Platform::IntelGen11
-                | Platform::IntelGen12
-                | Platform::IntelGen13
-                | Platform::IntelCoreUltra1,
+                Platform::Laptop12IntelGen13
+                | Platform::Laptop12IntelCore3
+                | Platform::Laptop13IntelGen11
+                | Platform::Laptop13IntelGen12
+                | Platform::Laptop13IntelGen13
+                | Platform::Laptop13IntelCoreUltra1,
                 PdPort::Right01,
             ) => 0x08,
             (
-                Platform::Framework12IntelGen13
-                | Platform::Framework12IntelCore3
-                | Platform::IntelGen11
-                | Platform::IntelGen12
-                | Platform::IntelGen13
-                | Platform::IntelCoreUltra3
-                | Platform::IntelCoreUltra1,
+                Platform::Laptop12IntelGen13
+                | Platform::Laptop12IntelCore3
+                | Platform::Laptop13IntelGen11
+                | Platform::Laptop13IntelGen12
+                | Platform::Laptop13IntelGen13
+                | Platform::Laptop13IntelCoreUltra3
+                | Platform::Laptop13IntelCoreUltra1,
                 PdPort::Left23,
             ) => 0x40,
             (Platform::UnknownSystem, _) => {
@@ -130,39 +125,34 @@ impl PdPort {
             (Platform::GenericFramework(_, (left, _, _)), PdPort::Right01) => *left,
             (Platform::GenericFramework(_, (_, right, _)), PdPort::Left23) => *right,
             (Platform::GenericFramework(_, (_, _, back)), PdPort::Back) => *back,
-            (Platform::IntelGen11, _) => 6,
-            (Platform::IntelGen12 | Platform::IntelGen13, PdPort::Right01) => 6,
-            (Platform::IntelGen12 | Platform::IntelGen13, PdPort::Left23) => 7,
+            (Platform::Laptop13IntelGen11, _) => 6,
+            (Platform::Laptop13IntelGen12 | Platform::Laptop13IntelGen13, PdPort::Right01) => 6,
+            (Platform::Laptop13IntelGen12 | Platform::Laptop13IntelGen13, PdPort::Left23) => 7,
             (
-                Platform::Framework13Amd7080
-                | Platform::Framework16Amd7080
-                | Platform::Framework16AmdAi300
-                | Platform::IntelCoreUltra1
-                | Platform::IntelCoreUltra3
-                | Platform::Framework13AmdAi300
-                | Platform::Framework12IntelGen13
-                | Platform::Framework12IntelCore3,
+                Platform::Laptop13Amd7080
+                | Platform::Laptop16Amd7080
+                | Platform::Laptop16AmdAi300
+                | Platform::Laptop13IntelCoreUltra1
+                | Platform::Laptop13IntelCoreUltra3
+                | Platform::Laptop13AmdAi300
+                | Platform::Laptop12IntelGen13
+                | Platform::Laptop12IntelCore3,
                 PdPort::Right01,
             ) => 1,
             (
-                Platform::Framework13Amd7080
-                | Platform::Framework16Amd7080
-                | Platform::Framework16AmdAi300
-                | Platform::IntelCoreUltra1
-                | Platform::IntelCoreUltra3
-                | Platform::Framework13AmdAi300
-                | Platform::Framework12IntelGen13
-                | Platform::Framework12IntelCore3,
+                Platform::Laptop13Amd7080
+                | Platform::Laptop16Amd7080
+                | Platform::Laptop16AmdAi300
+                | Platform::Laptop13IntelCoreUltra1
+                | Platform::Laptop13IntelCoreUltra3
+                | Platform::Laptop13AmdAi300
+                | Platform::Laptop12IntelGen13
+                | Platform::Laptop12IntelCore3,
                 PdPort::Left23,
             ) => 2,
-            (Platform::Framework16Amd7080 | Platform::Framework16AmdAi300, PdPort::Back) => 5,
-            (
-                Platform::FrameworkDesktopAmdAiMax300 | Platform::FrameworkDesktopAmdAiMax400,
-                PdPort::Back,
-            ) => 1,
-            (Platform::FrameworkDesktopAmdAiMax300 | Platform::FrameworkDesktopAmdAiMax400, _) => {
-                unsupported?
-            }
+            (Platform::Laptop16Amd7080 | Platform::Laptop16AmdAi300, PdPort::Back) => 5,
+            (Platform::DesktopAmdAiMax300 | Platform::DesktopAmdAiMax400, PdPort::Back) => 1,
+            (Platform::DesktopAmdAiMax300 | Platform::DesktopAmdAiMax400, _) => unsupported?,
             (Platform::UnknownSystem, _) => {
                 Err(EcError::DeviceError("Unsupported platform".to_string()))?
             }

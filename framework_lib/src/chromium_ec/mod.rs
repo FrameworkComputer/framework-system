@@ -710,9 +710,9 @@ impl CrosEc {
         let intrusion = self.get_intrusion_status()?;
 
         let (audio, tp) = match smbios::get_platform() {
-            Some(Platform::IntelGen11)
-            | Some(Platform::IntelGen12)
-            | Some(Platform::IntelGen13) => (
+            Some(Platform::Laptop13IntelGen11)
+            | Some(Platform::Laptop13IntelGen12)
+            | Some(Platform::Laptop13IntelGen13) => (
                 self.read_board_id(FrameworkHx20Hx30Adc::AudioBoardId as u8)?,
                 self.read_board_id(FrameworkHx20Hx30Adc::TouchpadBoardId as u8)?,
             ),

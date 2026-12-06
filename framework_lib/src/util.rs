@@ -19,32 +19,32 @@ use crate::smbios;
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Platform {
-    /// Framework Laptop 12
-    Framework12IntelGen13,
+    /// Framework Laptop 12 - Intel 13th Gen, Codenamed RaptorLake
+    Laptop12IntelGen13,
     /// Framework Laptop 12 - Intel Core 3, Codenamed WildcatLake
-    Framework12IntelCore3,
+    Laptop12IntelCore3,
     /// Framework Laptop 13 - Intel 11th Gen, Codenamed TigerLake
-    IntelGen11,
+    Laptop13IntelGen11,
     /// Framework Laptop 13 - Intel 12th Gen, Codenamed AlderLake
-    IntelGen12,
+    Laptop13IntelGen12,
     /// Framework Laptop 13 - Intel 13th Gen, Codenamed RaptorLake
-    IntelGen13,
+    Laptop13IntelGen13,
     /// Framework Laptop 13 - Intel Core Ultra Series 1, Codenamed MeteorLake
-    IntelCoreUltra1,
+    Laptop13IntelCoreUltra1,
     /// Framework Laptop 13 - Intel Core Ultra Series 3, Codenamed PantherLake
-    IntelCoreUltra3,
+    Laptop13IntelCoreUltra3,
     /// Framework Laptop 13 - AMD Ryzen 7080 Series
-    Framework13Amd7080,
+    Laptop13Amd7080,
     /// Framework Laptop 13 - AMD Ryzen AI 300 Series
-    Framework13AmdAi300,
+    Laptop13AmdAi300,
     /// Framework Laptop 16 - AMD Ryzen 7080 Series
-    Framework16Amd7080,
+    Laptop16Amd7080,
     /// Framework Laptop 16 - AMD Ryzen AI 300 Series
-    Framework16AmdAi300,
+    Laptop16AmdAi300,
     /// Framework Desktop - AMD Ryzen AI Max 300
-    FrameworkDesktopAmdAiMax300,
+    DesktopAmdAiMax300,
     /// Framework Desktop - AMD Ryzen AI Max 400
-    FrameworkDesktopAmdAiMax400,
+    DesktopAmdAiMax400,
     /// Generic Framework device
     /// pd_addrs, pd_ports
     GenericFramework((u16, u16, u16), (u8, u8, u8)),
@@ -68,38 +68,38 @@ pub enum CpuVendor {
 impl Platform {
     pub fn which_cpu_vendor(self) -> Option<CpuVendor> {
         match self {
-            Platform::Framework12IntelGen13
-            | Platform::Framework12IntelCore3
-            | Platform::IntelGen11
-            | Platform::IntelGen12
-            | Platform::IntelGen13
-            | Platform::IntelCoreUltra1
-            | Platform::IntelCoreUltra3 => Some(CpuVendor::Intel),
-            Platform::Framework13Amd7080
-            | Platform::Framework13AmdAi300
-            | Platform::Framework16Amd7080
-            | Platform::Framework16AmdAi300
-            | Platform::FrameworkDesktopAmdAiMax300
-            | Platform::FrameworkDesktopAmdAiMax400 => Some(CpuVendor::Amd),
+            Platform::Laptop12IntelGen13
+            | Platform::Laptop12IntelCore3
+            | Platform::Laptop13IntelGen11
+            | Platform::Laptop13IntelGen12
+            | Platform::Laptop13IntelGen13
+            | Platform::Laptop13IntelCoreUltra1
+            | Platform::Laptop13IntelCoreUltra3 => Some(CpuVendor::Intel),
+            Platform::Laptop13Amd7080
+            | Platform::Laptop13AmdAi300
+            | Platform::Laptop16Amd7080
+            | Platform::Laptop16AmdAi300
+            | Platform::DesktopAmdAiMax300
+            | Platform::DesktopAmdAiMax400 => Some(CpuVendor::Amd),
             Platform::GenericFramework(..) => None,
             Platform::UnknownSystem => None,
         }
     }
     pub fn which_family(self) -> Option<PlatformFamily> {
         match self {
-            Platform::Framework12IntelGen13 | Platform::Framework12IntelCore3 => {
+            Platform::Laptop12IntelGen13 | Platform::Laptop12IntelCore3 => {
                 Some(PlatformFamily::Framework12)
             }
-            Platform::IntelGen11
-            | Platform::IntelGen12
-            | Platform::IntelGen13
-            | Platform::IntelCoreUltra1
-            | Platform::IntelCoreUltra3
-            | Platform::Framework13Amd7080
-            | Platform::Framework13AmdAi300 => Some(PlatformFamily::Framework13),
-            Platform::Framework16Amd7080 => Some(PlatformFamily::Framework16),
-            Platform::Framework16AmdAi300 => Some(PlatformFamily::Framework16),
-            Platform::FrameworkDesktopAmdAiMax300 | Platform::FrameworkDesktopAmdAiMax400 => {
+            Platform::Laptop13IntelGen11
+            | Platform::Laptop13IntelGen12
+            | Platform::Laptop13IntelGen13
+            | Platform::Laptop13IntelCoreUltra1
+            | Platform::Laptop13IntelCoreUltra3
+            | Platform::Laptop13Amd7080
+            | Platform::Laptop13AmdAi300 => Some(PlatformFamily::Framework13),
+            Platform::Laptop16Amd7080 => Some(PlatformFamily::Framework16),
+            Platform::Laptop16AmdAi300 => Some(PlatformFamily::Framework16),
+            Platform::DesktopAmdAiMax300 | Platform::DesktopAmdAiMax400 => {
                 Some(PlatformFamily::FrameworkDesktop)
             }
             Platform::GenericFramework(..) => None,
