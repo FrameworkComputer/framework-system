@@ -14,7 +14,7 @@ use crate::chromium_ec::command::EcRequestRaw;
 use crate::chromium_ec::commands::*;
 use crate::chromium_ec::*;
 use crate::smbios;
-use crate::util::{Platform, PlatformFamily};
+use crate::util::{CpuVendor, Platform, PlatformFamily};
 
 /// Maximum length of strings in memmap
 const EC_MEMMAP_TEXT_MAX: u16 = 8;
@@ -42,6 +42,13 @@ const _EC_MEMMAP_HOST_EVENTS: u16 = 0x34; // 64 bits
 const EC_MEMMAP_POWER_SLIDE: u16 = 0x151;
 /// AMD STT table number selected by the EC, 1-14, 0 if none
 const EC_MEMMAP_STT_TABLE_NUMBER: u16 = 0x154;
+/// Temperatures for Intel DTT in 0.1 K, u16 per sensor, same index as EC_MEMMAP_TEMP_SENSOR
+/// Only written by Intel Zephyr ECs
+const EC_CUSTOMIZED_MEMMAP_DTT_TEMP: u16 = 0x160;
+/// 0x160 - 0x16F
+const EC_CUSTOMIZED_MEMMAP_DTT_TEMP_ENTRIES: usize = 8;
+/// 0 C in 0.1 K, the EC writes this for sensor IDs it doesn't handle
+const DTT_TEMP_UNHANDLED: u16 = 2731;
 
 const EC_MEMMAP_BATT_VOLT: u16 = 0x40; // Battery Present Voltage
 const EC_MEMMAP_BATT_RATE: u16 = 0x44; // Battery Present Rate
@@ -561,6 +568,17 @@ pub struct TempSensorInfo {
     pub name: String,
     /// Current reading
     pub temp: TempSensor,
+    /// More precise reading in 0.1 Kelvin, `None` if the EC doesn't report it
+    ///
+    /// Only Intel platforms with Zephyr EC report it, and only the portio driver can read it.
+    pub decikelvin: Option<u16>,
+}
+
+/// Format a temperature in 0.1 Kelvin as degrees Celsius with one decimal
+fn format_decikelvin(dk: u16) -> String {
+    let dc = dk as i32 - 2731;
+    let sign = if dc < 0 { "-" } else { "" };
+    format!("{}{}.{} C", sign, dc.abs() / 10, dc.abs() % 10)
 }
 
 /// A single fan and its current speed
@@ -629,6 +647,18 @@ pub fn get_thermal(ec: &CrosEc) -> EcResult<ThermalInfo> {
 
     let family = smbios::get_family();
 
+    // Only Intel ECs write DTT temperatures, don't interpret the region on others
+    let is_intel =
+        smbios::get_platform().and_then(Platform::which_cpu_vendor) == Some(CpuVendor::Intel);
+    let dtt_temps = if is_intel {
+        ec.read_customized_memory(
+            EC_CUSTOMIZED_MEMMAP_DTT_TEMP,
+            (EC_CUSTOMIZED_MEMMAP_DTT_TEMP_ENTRIES * 2) as u16,
+        )
+    } else {
+        None
+    };
+
     let mut sensors = vec![];
     for (i, temp) in temps.iter().enumerate() {
         let temp = TempSensor::from(*temp);
@@ -639,10 +669,18 @@ pub fn get_thermal(ec: &CrosEc) -> EcResult<ThermalInfo> {
         let name = ec
             .get_temp_sensor_name(i as u8)
             .unwrap_or_else(|_| format!("Temp {}", i));
+        let decikelvin = dtt_temps
+            .as_ref()
+            .filter(|_| i < EC_CUSTOMIZED_MEMMAP_DTT_TEMP_ENTRIES)
+            .map(|t| u16::from_le_bytes([t[i * 2], t[i * 2 + 1]]))
+            // 0: Not written by the EC
+            // 2731 (0 C): EC default for sensors it doesn't handle
+            .filter(|dk| *dk != 0 && *dk != DTT_TEMP_UNHANDLED);
         sensors.push(TempSensorInfo {
             index: i as u8,
             name,
             temp,
+            decikelvin,
         });
     }
 
@@ -692,7 +730,16 @@ pub fn print_thermal(ec: &CrosEc) {
         .unwrap_or(13);
     for sensor in &info.sensors {
         let name = format!("{}:", sensor.name);
-        println!("  {:<width$} {:>4}", name, sensor.temp);
+        if let Some(dk) = sensor.decikelvin {
+            println!(
+                "  {:<width$} {:>4} ({})",
+                name,
+                sensor.temp,
+                format_decikelvin(dk)
+            );
+        } else {
+            println!("  {:<width$} {:>4}", name, sensor.temp);
+        }
     }
 
     for fan in &info.fans {
@@ -1427,6 +1474,14 @@ pub fn standalone_mode(ec: &CrosEc) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_decikelvin_celsius() {
+        assert_eq!(format_decikelvin(2731), "0.0 C");
+        assert_eq!(format_decikelvin(3184), "45.3 C");
+        assert_eq!(format_decikelvin(2726), "-0.5 C");
+        assert_eq!(format_decikelvin(2600), "-13.1 C");
+    }
 
     #[test]
     fn decode_fan_speed() {
