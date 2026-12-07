@@ -93,10 +93,8 @@ pub fn is_framework() -> bool {
         return true;
     }
 
-    // Don't need to parse SMBIOS on FreeBSD, can just read kenv
-    #[cfg(target_os = "freebsd")]
-    if let Ok(maker) = kenv_get("smbios.system.maker") {
-        return maker == "Framework";
+    if let Some(vendor) = os_dmi_field(DmiField::SysVendor) {
+        return vendor == "Framework";
     }
 
     let Some(smbios) = get_smbios() else {
@@ -113,9 +111,7 @@ pub fn is_framework() -> bool {
 }
 
 pub fn get_product_name() -> Option<String> {
-    // On FreeBSD we can short-circuit and avoid parsing SMBIOS
-    #[cfg(target_os = "freebsd")]
-    if let Ok(product) = kenv_get("smbios.system.product") {
+    if let Some(product) = os_dmi_field(DmiField::ProductName) {
         return Some(product);
     }
 
@@ -130,28 +126,74 @@ pub fn get_product_name() -> Option<String> {
 }
 
 pub fn get_baseboard_version() -> Option<Cfg0> {
+    if let Some(version) = os_dmi_field(DmiField::BoardVersion) {
+        return parse_baseboard_version(&version);
+    }
+
     let Some(smbios) = get_smbios() else {
         error!("Failed to find SMBIOS");
         return None;
     };
-    smbios.structures().find_map(|result| {
-        let Ok(Structure::BaseBoard(board)) = result else {
-            return None;
-        };
-        let version = board.version;
-        if version.is_empty() {
-            return None;
+    smbios.structures().find_map(|result| match result {
+        Ok(Structure::BaseBoard(board)) if !board.version.is_empty() => {
+            parse_baseboard_version(board.version)
         }
-        // Assumes it's ASCII, which is guaranteed by SMBIOS
-        let config_digit0 = u8::from_str_radix(&version[0..1], 16);
-        match config_digit0.map(<Cfg0 as FromPrimitive>::from_u8) {
-            Ok(version_config) => version_config,
-            Err(_) => {
-                debug!("  Invalid BaseBoard Version: {}'", version);
-                None
-            }
-        }
+        _ => None,
     })
+}
+
+/// Config digit 0 is the first character of the BaseBoard Version
+fn parse_baseboard_version(version: &str) -> Option<Cfg0> {
+    let config_digit0 = version.get(0..1).map(|d| u8::from_str_radix(d, 16));
+    match config_digit0 {
+        Some(Ok(digit)) => <Cfg0 as FromPrimitive>::from_u8(digit),
+        _ => {
+            debug!("  Invalid BaseBoard Version: {}'", version);
+            None
+        }
+    }
+}
+
+/// SMBIOS strings that the OS exposes to unprivileged users
+#[derive(Clone, Copy)]
+enum DmiField {
+    /// System (Type 1) Manufacturer
+    SysVendor,
+    /// System (Type 1) Product Name
+    ProductName,
+    /// Baseboard (Type 2) Version
+    BoardVersion,
+}
+
+/// Read an SMBIOS string the way the OS exposes it, without parsing the raw
+/// tables. Those need root on Linux (/sys/firmware/dmi/tables) and /dev/mem on
+/// FreeBSD, while these strings are world-readable.
+/// Returns None if the OS doesn't provide the field or it's empty.
+#[cfg(target_os = "linux")]
+fn os_dmi_field(field: DmiField) -> Option<String> {
+    let name = match field {
+        DmiField::SysVendor => "sys_vendor",
+        DmiField::ProductName => "product_name",
+        DmiField::BoardVersion => "board_version",
+    };
+    let value = std::fs::read_to_string(format!("/sys/class/dmi/id/{}", name)).ok()?;
+    let value = value.strip_suffix('\n').unwrap_or(&value);
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+#[cfg(target_os = "freebsd")]
+fn os_dmi_field(field: DmiField) -> Option<String> {
+    let name = match field {
+        DmiField::SysVendor => "smbios.system.maker",
+        DmiField::ProductName => "smbios.system.product",
+        DmiField::BoardVersion => "smbios.planar.version",
+    };
+    kenv_get(name).ok().filter(|value| !value.is_empty())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+fn os_dmi_field(_field: DmiField) -> Option<String> {
+    None
 }
 
 /// Year of a BIOS release date in SMBIOS format: mm/dd/yyyy or mm/dd/yy
