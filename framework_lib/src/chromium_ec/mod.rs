@@ -68,6 +68,17 @@ const EC_CUSTOMIZED_MEMMAP_OFFSET: u16 = 0x100;
 /// Size of the Framework specific memory mapped region
 const EC_CUSTOMIZED_MEMMAP_SIZE: u16 = 0x100;
 
+/// Expansion bay GPU control and status, written by BIOS and EC
+const EC_CUSTOMIZED_MEMMAP_GPU_CONTROL: u16 = 0x150;
+/// BIOS requests switching the display MUX to the APU
+const GPU_CONTROL_SET_APU_MUX: u8 = 1 << 0;
+/// BIOS requests switching the display MUX to the GPU
+const GPU_CONTROL_SET_GPU_MUX: u8 = 1 << 1;
+/// Display MUX state, 0: APU, 1: GPU
+const GPU_CONTROL_GPU_MUX: u8 = 1 << 2;
+/// Whether a GPU is present
+const GPU_CONTROL_GPU_PRESENT: u8 = 1 << 3;
+
 /// Offset in mapped memory where there are two magic bytes
 /// representing 'EC' in ASCII (0x20 == 'E', 0x21 == 'C')
 const EC_MEMMAP_ID: u16 = 0x20;
@@ -1496,6 +1507,24 @@ impl CrosEc {
             println!("  Vendor:        {:?}", vendor);
         } else {
             println!("  Vendor:        Unknown ({})", res.gpu_vendor);
+        }
+
+        // Only readable via the portio driver
+        if let Some(ctrl) = self.read_customized_memory(EC_CUSTOMIZED_MEMMAP_GPU_CONTROL, 1) {
+            let ctrl = ctrl[0];
+            println!("  GPU Present:   {}", ctrl & GPU_CONTROL_GPU_PRESENT != 0);
+            let mux = if ctrl & GPU_CONTROL_GPU_MUX != 0 {
+                "GPU"
+            } else {
+                "APU"
+            };
+            println!("  Display MUX:   {}", mux);
+            // The EC clears these after switching
+            if ctrl & (GPU_CONTROL_SET_APU_MUX | GPU_CONTROL_SET_GPU_MUX) != 0 {
+                println!("  MUX Switch:    Pending");
+            }
+        } else {
+            debug!("GPU control not readable, try --driver portio");
         }
 
         Ok(())
