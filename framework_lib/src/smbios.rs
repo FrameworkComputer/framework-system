@@ -225,10 +225,6 @@ pub fn get_platform() -> Option<Platform> {
     #[cfg(not(feature = "uefi"))]
     let mut cached_platform = CACHED_PLATFORM.lock().unwrap();
 
-    if let Some(platform) = *cached_platform {
-        return platform;
-    }
-
     if Config::is_set() {
         // Config::get() recursively calls get_platform.
         // Except if it's a GenericFramework platform
@@ -242,7 +238,16 @@ pub fn get_platform() -> Option<Platform> {
         }
     }
 
-    let product_name = get_product_name()?;
+    if let Some(platform) = *cached_platform {
+        return platform;
+    }
+
+    // Remember the failure too, otherwise we'd try to read SMBIOS and print
+    // the same error again on every call
+    let Some(product_name) = get_product_name() else {
+        *cached_platform = Some(None);
+        return None;
+    };
 
     let platform = match product_name.as_str() {
         "Laptop" => Some(Platform::Laptop13IntelGen11),
