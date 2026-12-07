@@ -61,6 +61,24 @@ pub const EC_FLASH_SIZE: usize = 512 * 1024;
 /// Total size of EC memory mapped region
 const EC_MEMMAP_SIZE: u16 = 0xFF;
 
+/// Start of the Framework specific memory mapped region, right after the ChromeOS EC one
+///
+/// See EC source: zephyr/program/framework/include/customized_shared_memory.h
+const EC_CUSTOMIZED_MEMMAP_OFFSET: u16 = 0x100;
+/// Size of the Framework specific memory mapped region
+const EC_CUSTOMIZED_MEMMAP_SIZE: u16 = 0x100;
+
+/// Expansion bay GPU control and status, written by BIOS and EC
+const EC_CUSTOMIZED_MEMMAP_GPU_CONTROL: u16 = 0x150;
+/// BIOS requests switching the display MUX to the APU
+const GPU_CONTROL_SET_APU_MUX: u8 = 1 << 0;
+/// BIOS requests switching the display MUX to the GPU
+const GPU_CONTROL_SET_GPU_MUX: u8 = 1 << 1;
+/// Display MUX state, 0: APU, 1: GPU
+const GPU_CONTROL_GPU_MUX: u8 = 1 << 2;
+/// Whether a GPU is present
+const GPU_CONTROL_GPU_PRESENT: u8 = 1 << 3;
+
 /// Offset in mapped memory where there are two magic bytes
 /// representing 'EC' in ASCII (0x20 == 'E', 0x21 == 'C')
 const EC_MEMMAP_ID: u16 = 0x20;
@@ -1423,6 +1441,42 @@ impl CrosEc {
         res
     }
 
+    /// Read from the Framework specific memory mapped region (0x100-0x1FF)
+    ///
+    /// `offset` is relative to the start of the whole memory map, like in the EC source.
+    /// Only the portio driver on Zephyr (NPCX) based ECs can read it,
+    /// the cros_ec and Windows drivers only expose the first 0xFF bytes.
+    /// Returns None if it can't be read.
+    pub fn read_customized_memory(&self, offset: u16, length: u16) -> Option<Vec<u8>> {
+        if !smbios::is_framework() {
+            return None;
+        }
+        if offset < EC_CUSTOMIZED_MEMMAP_OFFSET
+            || offset + length > EC_CUSTOMIZED_MEMMAP_OFFSET + EC_CUSTOMIZED_MEMMAP_SIZE
+        {
+            return None;
+        }
+
+        debug!(
+            "read_customized_memory(offset={:#X}, size={:#X})",
+            offset, length
+        );
+        let res = match self.driver {
+            #[cfg(all(not(windows), target_arch = "x86_64"))]
+            Some(CrosEcDriverType::Portio) => portio::read_customized_memory(offset, length),
+            _ => Err(EcError::DeviceError(
+                "Only the portio driver can read the customized memory map".to_string(),
+            )),
+        };
+        match res {
+            Ok(data) => Some(data),
+            Err(err) => {
+                debug!("Failed to read customized memory map: {:?}", err);
+                None
+            }
+        }
+    }
+
     pub fn check_bay_status(&self) -> EcResult<()> {
         println!("Expansion Bay");
 
@@ -1453,6 +1507,24 @@ impl CrosEc {
             println!("  Vendor:        {:?}", vendor);
         } else {
             println!("  Vendor:        Unknown ({})", res.gpu_vendor);
+        }
+
+        // Only readable via the portio driver
+        if let Some(ctrl) = self.read_customized_memory(EC_CUSTOMIZED_MEMMAP_GPU_CONTROL, 1) {
+            let ctrl = ctrl[0];
+            println!("  GPU Present:   {}", ctrl & GPU_CONTROL_GPU_PRESENT != 0);
+            let mux = if ctrl & GPU_CONTROL_GPU_MUX != 0 {
+                "GPU"
+            } else {
+                "APU"
+            };
+            println!("  Display MUX:   {}", mux);
+            // The EC clears these after switching
+            if ctrl & (GPU_CONTROL_SET_APU_MUX | GPU_CONTROL_SET_GPU_MUX) != 0 {
+                println!("  MUX Switch:    Pending");
+            }
+        } else {
+            debug!("GPU control not readable, try --driver portio");
         }
 
         Ok(())
