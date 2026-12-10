@@ -215,6 +215,7 @@ pub struct Cli {
     pub pd_reset: Option<u8>,
     pub pd_disable: Option<u8>,
     pub pd_enable: Option<u8>,
+    pub pd_unlock_power: bool,
     pub dp_hdmi_info: bool,
     pub dp_hdmi_update: Option<String>,
     pub audio_card_info: bool,
@@ -325,6 +326,7 @@ pub fn parse(args: &[String]) -> Cli {
             // pd_reset
             // pd_disable
             // pd_enable
+            // pd_unlock_power
             dp_hdmi_info: cli.dp_hdmi_info,
             // dp_hdmi_update
             audio_card_info: cli.audio_card_info,
@@ -2192,6 +2194,8 @@ pub fn run_with_args(args: &Cli, _allupdate: bool) -> i32 {
                 Ok(())
             }
         });
+    } else if args.pd_unlock_power {
+        power::pd_unlock_power(&ec);
     } else if args.dp_hdmi_info {
         #[cfg(feature = "hidapi")]
         print_dp_hdmi_details(true);
@@ -2490,6 +2494,7 @@ Options:
       --pd-reset <PD_NUM>    Reset a specific PD controller (for debugging only)
       --pd-disable <PD_NUM>  Disable all ports on a specific PD controller (for debugging only)
       --pd-enable <PD_NUM>   Enable all ports on a specific PD controller (for debugging only)
+      --pd-unlock-power      Ask USB-PD sources limited to 15W (e.g. Mac-only TB3 docks) for more power
       --privacy              Show privacy switch statuses (camera and microphone)
       --pd-bin <PD_BIN>      Parse versions from PD firmware binary file
       --ec-bin <EC_BIN>      Parse versions from EC firmware binary file

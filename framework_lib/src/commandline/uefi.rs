@@ -55,6 +55,7 @@ pub fn parse(args: &[String]) -> Cli {
         pd_reset: None,
         pd_disable: None,
         pd_enable: None,
+        pd_unlock_power: false,
         dp_hdmi_info: false,
         dp_hdmi_update: None,
         audio_card_info: false,
@@ -643,6 +644,9 @@ pub fn parse(args: &[String]) -> Cli {
                 println!("--pd-reset requires specifying the PD controller");
                 None
             };
+            found_an_option = true;
+        } else if arg == "--pd-unlock-power" {
+            cli.pd_unlock_power = true;
             found_an_option = true;
         } else if arg == "--pd-disable" {
             cli.pd_disable = if args.len() > i + 1 {
