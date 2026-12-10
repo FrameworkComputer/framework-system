@@ -1178,16 +1178,11 @@ fn print_nvidia_info() {
 }
 
 fn stm32_kbd_progress(stage: stm32_kbd::Stage, done: usize, total: usize) -> bool {
-    let Some(pct) = (done * 100).checked_div(total) else {
+    if total == 0 {
         println!("{}...", stage);
         return true;
-    };
-    print!("\r{}: {:>3}%", stage, pct);
-    if done == total {
-        println!();
     }
-    #[cfg(not(feature = "uefi"))]
-    let _ = std::io::stdout().flush();
+    util::print_progress(&format!("{:<9}", stage), done, total);
     true
 }
 

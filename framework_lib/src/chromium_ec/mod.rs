@@ -1140,25 +1140,17 @@ impl CrosEc {
             // Current chunk might be smaller if it's the last
             let cur_chunk_size = core::cmp::min(chunk_size, data.len() - chunk_no * chunk_size);
 
-            if chunk_no % 100 == 0 {
-                if chunk_no != 0 {
-                    println!();
-                }
-                print!("  Chunk {:>4}: X", chunk_no);
-            } else {
-                print!("X");
-            }
-
             let chunk = &data[offset..offset + cur_chunk_size];
             if !dry_run {
                 let res = self.write_ec_flash_chunk(addr + offset as u32, chunk);
                 if let Err(err) = res {
-                    println!("  Failed to write chunk: {:?}", err);
+                    println!();
+                    println!("  Failed to write chunk {}: {:?}", chunk_no, err);
                     return Err(err);
                 }
             }
+            util::print_progress("  Progress", chunk_no + 1, chunks);
         }
-        println!();
 
         Ok(())
     }
@@ -1234,41 +1226,37 @@ impl CrosEc {
         } else {
             (0x80, size / 0x80)
         };
+        // Only show progress for multi-chunk reads, not small lookups
+        let show_progress = chunks > 1 && log_enabled!(Level::Warn);
         for chunk_no in 0..chunks {
             #[cfg(feature = "uefi")]
             if shell_get_execution_break_flag() {
                 // TODO: We don't want to crash here. But returning no data doesn't seem optimal
                 // either
                 // return Err(EcError::DeviceError("Execution interrupted".to_string()));
+                if show_progress {
+                    println!();
+                }
                 println!("Execution interrupted");
                 return Ok(vec![]);
             }
 
             let offset = offset + chunk_no * chunk_size;
             let cur_chunk_size = core::cmp::min(chunk_size, size - chunk_no * chunk_size);
-            if log_enabled!(Level::Warn) {
-                if chunk_no % 10 == 0 {
-                    println!();
-                    print!(
-                        "Reading chunk {:>4}/{:>4} ({:>6}/{:>6}): X",
-                        chunk_no,
-                        chunks,
-                        offset,
-                        cur_chunk_size * chunks
-                    );
-                } else {
-                    print!("X");
-                }
-            }
-
             let chunk = self.read_ec_flash_chunk(offset, cur_chunk_size);
             match chunk {
                 Ok(chunk) => {
                     flash_bin.extend(chunk);
                 }
                 Err(err) => {
-                    error!("  Failed to read chunk: {:?}", err);
+                    if show_progress {
+                        println!();
+                    }
+                    error!("  Failed to read chunk {}: {:?}", chunk_no, err);
                 }
+            }
+            if show_progress {
+                util::print_progress("  Reading", chunk_no as usize + 1, chunks as usize);
             }
             os_specific::sleep(100);
         }
@@ -1576,33 +1564,20 @@ impl CrosEc {
             // Current chunk might be smaller if it's the last
             let cur_chunk_size = core::cmp::min(chunk_size, data.len() - chunk_no * chunk_size);
 
-            if chunk_no % 100 == 0 {
-                println!();
-                print!(
-                    "Writing chunk {:>4}/{:>4} ({:>6}/{:>6}): X",
-                    chunk_no,
-                    chunks,
-                    offset,
-                    cur_chunk_size * chunks
-                );
-            } else {
-                print!("X");
+            if !dry_run {
+                let chunk = &data[offset..offset + cur_chunk_size];
+                let res = self.write_ec_gpu_chunk((offset as u16).to_be(), chunk);
+                // Don't read too fast, wait 100ms before writing more to allow for page erase/write cycle.
+                os_specific::sleep(100_000);
+                if let Err(err) = res {
+                    println!();
+                    error!("Failed to write chunk {}: {:?}", chunk_no, err);
+                    return_val = Err(err);
+                    break;
+                }
             }
-            if dry_run {
-                continue;
-            }
-
-            let chunk = &data[offset..offset + cur_chunk_size];
-            let res = self.write_ec_gpu_chunk((offset as u16).to_be(), chunk);
-            // Don't read too fast, wait 100ms before writing more to allow for page erase/write cycle.
-            os_specific::sleep(100_000);
-            if let Err(err) = res {
-                error!("Failed to write chunk: {:?}", err);
-                return_val = Err(err);
-                break;
-            }
+            util::print_progress("Writing", chunk_no + 1, chunks);
         }
-        println!();
 
         if force_power {
             let res = self.set_gpio("gpu_3v_5v_en", false);

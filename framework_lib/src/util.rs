@@ -278,3 +278,39 @@ pub fn format_duration(duration: &Duration) -> String {
     let seconds = duration.as_secs() % 60;
     format!("{:02}h {:02}m {:02}s", hours, minutes, seconds)
 }
+
+const PROGRESS_BAR_WIDTH: usize = 40;
+
+/// Render a progress bar line like `Writing [=========>          ]  45%`
+pub fn format_progress(label: &str, done: usize, total: usize) -> String {
+    let done = core::cmp::min(done, total);
+    let filled = (done * PROGRESS_BAR_WIDTH)
+        .checked_div(total)
+        .unwrap_or(PROGRESS_BAR_WIDTH);
+    let pct = (done * 100).checked_div(total).unwrap_or(100);
+    let mut bar = String::with_capacity(PROGRESS_BAR_WIDTH);
+    for i in 0..PROGRESS_BAR_WIDTH {
+        bar.push(if i < filled {
+            '='
+        } else if i == filled {
+            '>'
+        } else {
+            ' '
+        });
+    }
+    format!("{} [{}] {:>3}%", label, bar, pct)
+}
+
+/// Draw a progress bar in place on the current line.
+/// Ends the line once `done` reaches `total`.
+pub fn print_progress(label: &str, done: usize, total: usize) {
+    print!("\r{}", format_progress(label, done, total));
+    if done >= total {
+        println!();
+    }
+    #[cfg(not(feature = "uefi"))]
+    {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+    }
+}
