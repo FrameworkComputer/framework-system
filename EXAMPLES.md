@@ -1075,3 +1075,17 @@ USB-C Port 3:
   Power Role:    Sink
   Data Role:     Ufp
 ```
+
+### Docks that only offer 15W
+
+Some docks made for Macs, such as the Belkin Thunderbolt 3 Express Dock HD,
+offer only 15W (20V/0.75A) to non-Apple laptops. They raise their offer once the
+laptop signals Capability Mismatch, which the default sink capabilities never do.
+`--pd-unlock-power` asks such sources for more power (CCG8 systems only).
+The source keeps the higher offer until the cable is unplugged.
+
+```
+> sudo framework_tool --pd-unlock-power
+USB-C Port 0: Source offers 15.000W, requesting more power
+USB-C Port 0: Negotiated 20.000V, 4250mA, 85.000W
+```
