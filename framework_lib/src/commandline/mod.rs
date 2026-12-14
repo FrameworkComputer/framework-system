@@ -470,14 +470,29 @@ fn print_audio_card_details() {
 }
 
 #[cfg(feature = "hidapi")]
-fn print_dp_hdmi_details(verbose: bool) {
+fn print_dp_hdmi_details(verbose: bool) -> bool {
     match HidApi::new() {
         Ok(api) => {
+            let mut seen = 0usize;
+            let mut opened = 0usize;
             for dev_info in find_devices(&api, &[HDMI_CARD_PID, DP_CARD_PID], None) {
                 let vid = dev_info.vendor_id();
                 let pid = dev_info.product_id();
+                seen += 1;
 
-                let device = dev_info.open_device(&api).unwrap();
+                // An enumerated card can fail to open (on Linux hidraw access is
+                // permission-gated); report it with device context and keep
+                // inspecting the remaining cards instead of panicking.
+                let device = match dev_info.open_device(&api) {
+                    Ok(device) => device,
+                    Err(e) => {
+                        let name = ccgx::hid::device_name(vid, pid)
+                            .map_or_else(|| format!("{vid:04x}:{pid:04x}"), |n| n.to_string());
+                        eprintln!("Error: skipping card {name}: {e}");
+                        continue;
+                    }
+                };
+                opened += 1;
                 if let Some(name) = ccgx::hid::device_name(vid, pid) {
                     println!("{}", name);
                 }
@@ -494,11 +509,22 @@ fn print_dp_hdmi_details(verbose: bool) {
                 );
                 check_ccg_fw_version(&device, verbose);
             }
+            if seen > 0 && opened == 0 {
+                // All enumerated cards failed to open - surface a failure status
+                // instead of a silently empty inspection. If the failure is hidraw
+                // permission (the common case), the per-card error above carries it.
+                eprintln!(
+                    "Error: no DP/HDMI expansion cards could be opened (check hidraw permissions)."
+                );
+                return false;
+            }
+            true
         }
         Err(e) => {
             eprintln!("Error: {e}");
+            false
         }
-    };
+    }
 }
 
 fn print_tool_version() {
@@ -895,7 +921,7 @@ fn print_versions(ec: &CrosEc) {
         }
     }
     #[cfg(feature = "hidapi")]
-    print_dp_hdmi_details(false);
+    let _ignore_err = print_dp_hdmi_details(false);
 
     #[cfg(feature = "smartmontools")]
     print_disk_versions();
@@ -2194,7 +2220,15 @@ pub fn run_with_args(args: &Cli, _allupdate: bool) -> i32 {
         });
     } else if args.dp_hdmi_info {
         #[cfg(feature = "hidapi")]
-        print_dp_hdmi_details(true);
+        {
+            if !print_dp_hdmi_details(true) {
+                // When every enumerated card fails to open, the command must
+                // surface a failure status instead of exit 0.
+                return 1;
+            }
+        }
+        #[cfg(not(feature = "hidapi"))]
+        let _ = args.dp_hdmi_info;
     } else if let Some(pd_bin_path) = &args.dp_hdmi_update {
         #[cfg(feature = "hidapi")]
         flash_dp_hdmi_card(pd_bin_path);
