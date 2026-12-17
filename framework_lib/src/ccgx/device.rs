@@ -10,6 +10,7 @@ use core::prelude::rust_2021::derive;
 use crate::ccgx::{AppVersion, BaseVersion, ControllerVersion};
 use crate::chromium_ec::i2c_passthrough::*;
 use crate::chromium_ec::{CrosEc, EcError, EcResult};
+use crate::os_specific;
 use crate::util::{Config, Platform};
 
 use super::*;
@@ -22,6 +23,26 @@ const _HPI_FLASH_RW_SIGNATURE: char = 'F';
 const HPI_RESET_DEV_CMD: u8 = 1;
 const _HPI_FLASH_READ_CMD: u8 = 0;
 const _HPI_FLASH_WRITE_CMD: u8 = 1;
+
+/// Base address of the per-port HPI register space (port 0 at 0x1000, port 1 at 0x2000)
+const HPI_PORT_REG_BASE: u16 = 0x1000;
+/// SELECT_SINK_PDO: Mask of enabled sink PDOs. Loads new sink PDOs from the
+/// write data memory, if it starts with the sink PDO signature.
+const HPI_PORT_SELECT_SINK_PDO: u16 = 0x005;
+/// PD_CONTROL: Issue a PD command
+const HPI_PORT_PD_CONTROL: u16 = 0x006;
+/// CURRENT_PDO: PDO of the current explicit contract
+const HPI_PORT_CURRENT_PDO: u16 = 0x010;
+/// Port response register, followed by the read data memory
+const HPI_PORT_RESPONSE: u16 = 0x400;
+/// Write data memory, used as input for commands
+const HPI_PORT_WRITE_DATA_MEM: u16 = 0x800;
+/// PD_CONTROL command to read the active local sink PDOs
+const HPI_PD_CMD_READ_SNK_PDO: u8 = 0x21;
+/// Response code containing PDO data
+const HPI_RESPONSE_READ_PDO_DATA: u8 = 0x10;
+/// Signature "SNKP" (stored little-endian) for loading new sink PDOs
+const HPI_SINK_PDO_SIGNATURE: &[u8; 4] = b"PKNS";
 
 #[derive(Debug, Copy, Clone)]
 enum ControlRegisters {
@@ -234,9 +255,11 @@ impl PdController {
     }
 
     fn ccgx_read(&self, reg: ControlRegisters, len: u16) -> EcResult<Vec<u8>> {
-        let mut data: Vec<u8> = Vec::with_capacity(len.into());
+        self.ccgx_read_addr(reg as u16, len)
+    }
 
-        let addr = reg as u16;
+    fn ccgx_read_addr(&self, addr: u16, len: u16) -> EcResult<Vec<u8>> {
+        let mut data: Vec<u8> = Vec::with_capacity(len.into());
 
         while data.len() < len.into() {
             let remaining = len - data.len() as u16;
@@ -262,10 +285,13 @@ impl PdController {
     }
 
     fn ccgx_write(&self, reg: ControlRegisters, data: &[u8]) -> EcResult<()> {
-        let addr = reg as u16;
+        trace!("ccgx_write(reg: {:?})", reg);
+        self.ccgx_write_addr(reg as u16, data)
+    }
+
+    fn ccgx_write_addr(&self, addr: u16, data: &[u8]) -> EcResult<()> {
         trace!(
-            "ccgx_write(reg: {:?}, addr: {}, data.len(): {}",
-            reg,
+            "ccgx_write(addr: {:#06X}, data.len(): {})",
             addr,
             data.len()
         );
@@ -400,5 +426,77 @@ impl PdController {
         let data = self.ccgx_read(ControlRegisters::PdPortsEnable, 1)?;
         assert_eq!(data.len(), 1);
         Ok(data[0])
+    }
+
+    fn port_reg(port: u8, offset: u16) -> u16 {
+        HPI_PORT_REG_BASE * (port as u16 + 1) + offset
+    }
+
+    /// Get the PDO and RDO of the current explicit contract on a port
+    /// (port is local to this controller: 0 or 1)
+    pub fn get_current_pdo_rdo(&self, port: u8) -> EcResult<(u32, u32)> {
+        let data = self.ccgx_read_addr(Self::port_reg(port, HPI_PORT_CURRENT_PDO), 8)?;
+        Ok((
+            u32::from_le_bytes([data[0], data[1], data[2], data[3]]),
+            u32::from_le_bytes([data[4], data[5], data[6], data[7]]),
+        ))
+    }
+
+    /// Read the currently active sink PDOs of a port
+    ///
+    /// The EC services the PD controller interrupt as well and may clear the
+    /// response before we see it, so poll quickly and retry a few times.
+    pub fn get_sink_pdos(&self, port: u8) -> EcResult<Vec<u32>> {
+        let resp_reg = Self::port_reg(port, HPI_PORT_RESPONSE);
+        for _attempt in 0..5 {
+            self.ccgx_write_addr(
+                Self::port_reg(port, HPI_PORT_PD_CONTROL),
+                &[HPI_PD_CMD_READ_SNK_PDO],
+            )?;
+            for _poll in 0..50 {
+                let resp = self.ccgx_read_addr(resp_reg, 36)?;
+                if resp[0] != HPI_RESPONSE_READ_PDO_DATA {
+                    continue;
+                }
+                // First word is a header (1 for sink PDOs), then the PDOs
+                let len = core::cmp::min(resp[1] as usize, 32);
+                let pdos: Vec<u32> = (1..len / 4)
+                    .map(|i| {
+                        let w = &resp[4 + i * 4..8 + i * 4];
+                        u32::from_le_bytes([w[0], w[1], w[2], w[3]])
+                    })
+                    .collect();
+                if !pdos.is_empty() {
+                    return Ok(pdos);
+                }
+            }
+        }
+        Err(EcError::DeviceError(
+            "Failed to read sink PDOs from PD controller".to_string(),
+        ))
+    }
+
+    /// Replace the active sink PDOs of a port (RAM only, reset to firmware
+    /// defaults when the PD controller resets).
+    /// The PD controller renegotiates the contract with the new PDOs.
+    pub fn set_sink_pdos(&self, port: u8, pdos: &[u32]) -> EcResult<()> {
+        if pdos.is_empty() || pdos.len() > 7 {
+            return Err(EcError::DeviceError(format!(
+                "Invalid number of sink PDOs: {}",
+                pdos.len()
+            )));
+        }
+        let mut buf = [0u8; 32];
+        buf[..4].copy_from_slice(HPI_SINK_PDO_SIGNATURE);
+        for (i, pdo) in pdos.iter().enumerate() {
+            buf[4 + i * 4..8 + i * 4].copy_from_slice(&pdo.to_le_bytes());
+        }
+        let mem = Self::port_reg(port, HPI_PORT_WRITE_DATA_MEM);
+        self.ccgx_write_addr(mem, &buf)?;
+        let mask = (1u8 << pdos.len()) - 1;
+        self.ccgx_write_addr(Self::port_reg(port, HPI_PORT_SELECT_SINK_PDO), &[mask])?;
+        os_specific::sleep(400_000);
+        // Clear the signature so that it's not accidentally reused
+        self.ccgx_write_addr(mem, &[0u8; 32])
     }
 }
