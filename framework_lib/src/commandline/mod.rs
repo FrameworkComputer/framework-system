@@ -1225,6 +1225,7 @@ fn stm32_kbd_cmd(ec: &CrosEc, args: &Cli) -> i32 {
         let opts = stm32_kbd::FlashOptions {
             verify: !args.stm32_kbd_no_verify,
             set_no_update: args.stm32_kbd_update_protect,
+            keep_settings: false,
         };
         stm32_kbd_flash(ec, path, &opts, args.dry_run)
     } else if args.stm32_kbd_identify {
