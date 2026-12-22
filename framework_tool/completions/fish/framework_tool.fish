@@ -108,7 +108,7 @@ complete -c framework_tool -l privacy -d 'Show privacy switch statuses (camera a
 complete -c framework_tool -l stm32-kbd-info -d 'Show firmware version and state of the STM32 keyboard controller (Laptop 12 2nd gen input deck)'
 complete -c framework_tool -l stm32-kbd-identify -d 'Read the STM32 keyboard controller\'s chip ID from its bootloader (keyboard drops out briefly)'
 complete -c framework_tool -l stm32-kbd-reset -d 'Restart the STM32 keyboard controller (keyboard drops out briefly)'
-complete -c framework_tool -l stm32-kbd-erase -d 'Erase the STM32 keyboard controller, leaving keyboard and touchpad dead until flashed (needs --force)'
+complete -c framework_tool -l stm32-kbd-erase -d 'Erase the STM32 keyboard controller, leaving keyboard and touchpad dead until flashed (needs --force). With --flash-stm32-kbd, flash and also clear its settings, like Fn Lock'
 complete -c framework_tool -l stm32-kbd-no-verify -d 'Don\'t read the firmware back after flashing (use with --flash-stm32-kbd)'
 complete -c framework_tool -l stm32-kbd-update-protect -d 'Ask automatic updaters to leave the keyboard alone (use with --flash-stm32-kbd)'
 complete -c framework_tool -l intrusion -d 'Show status of intrusion switch'
