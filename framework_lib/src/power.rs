@@ -14,7 +14,7 @@ use crate::chromium_ec::command::EcRequestRaw;
 use crate::chromium_ec::commands::*;
 use crate::chromium_ec::*;
 use crate::smbios;
-use crate::util::PlatformFamily;
+use crate::util::{CpuVendor, Platform, PlatformFamily};
 
 /// Maximum length of strings in memmap
 const EC_MEMMAP_TEXT_MAX: u16 = 8;
@@ -36,6 +36,20 @@ const EC_MEMMAP_SWITCHES: u16 = 0x30; // 8 bits
                                       // Unused 0x31 - 0x33
 const _EC_MEMMAP_HOST_EVENTS: u16 = 0x34; // 64 bits
                                           // Battery values are all 32 bits, unless otherwise noted.
+                                          // Framework customized memory map, only readable via portio on Zephyr ECs
+                                          // See EC source: zephyr/program/framework/include/customized_shared_memory.h
+/// OS power slider mode, set by the BIOS, see [`PowerSlider`]
+const EC_MEMMAP_POWER_SLIDE: u16 = 0x151;
+/// AMD STT table number selected by the EC, 1-14, 0 if none
+const EC_MEMMAP_STT_TABLE_NUMBER: u16 = 0x154;
+/// Temperatures for Intel DTT in 0.1 K, u16 per sensor, same index as EC_MEMMAP_TEMP_SENSOR
+/// Only written by Intel Zephyr ECs
+const EC_CUSTOMIZED_MEMMAP_DTT_TEMP: u16 = 0x160;
+/// 0x160 - 0x16F
+const EC_CUSTOMIZED_MEMMAP_DTT_TEMP_ENTRIES: usize = 8;
+/// 0 C in 0.1 K, the EC writes this for sensor IDs it doesn't handle
+const DTT_TEMP_UNHANDLED: u16 = 2731;
+
 const EC_MEMMAP_BATT_VOLT: u16 = 0x40; // Battery Present Voltage
 const EC_MEMMAP_BATT_RATE: u16 = 0x44; // Battery Present Rate
 const EC_MEMMAP_BATT_CAP: u16 = 0x48; // Battery Remaining Capacity
@@ -554,6 +568,17 @@ pub struct TempSensorInfo {
     pub name: String,
     /// Current reading
     pub temp: TempSensor,
+    /// More precise reading in 0.1 Kelvin, `None` if the EC doesn't report it
+    ///
+    /// Only Intel platforms with Zephyr EC report it, and only the portio driver can read it.
+    pub decikelvin: Option<u16>,
+}
+
+/// Format a temperature in 0.1 Kelvin as degrees Celsius with one decimal
+fn format_decikelvin(dk: u16) -> String {
+    let dc = dk as i32 - 2731;
+    let sign = if dc < 0 { "-" } else { "" };
+    format!("{}{}.{} C", sign, dc.abs() / 10, dc.abs() % 10)
 }
 
 /// A single fan and its current speed
@@ -622,6 +647,18 @@ pub fn get_thermal(ec: &CrosEc) -> EcResult<ThermalInfo> {
 
     let family = smbios::get_family();
 
+    // Only Intel ECs write DTT temperatures, don't interpret the region on others
+    let is_intel =
+        smbios::get_platform().and_then(Platform::which_cpu_vendor) == Some(CpuVendor::Intel);
+    let dtt_temps = if is_intel {
+        ec.read_customized_memory(
+            EC_CUSTOMIZED_MEMMAP_DTT_TEMP,
+            (EC_CUSTOMIZED_MEMMAP_DTT_TEMP_ENTRIES * 2) as u16,
+        )
+    } else {
+        None
+    };
+
     let mut sensors = vec![];
     for (i, temp) in temps.iter().enumerate() {
         let temp = TempSensor::from(*temp);
@@ -632,10 +669,18 @@ pub fn get_thermal(ec: &CrosEc) -> EcResult<ThermalInfo> {
         let name = ec
             .get_temp_sensor_name(i as u8)
             .unwrap_or_else(|_| format!("Temp {}", i));
+        let decikelvin = dtt_temps
+            .as_ref()
+            .filter(|_| i < EC_CUSTOMIZED_MEMMAP_DTT_TEMP_ENTRIES)
+            .map(|t| u16::from_le_bytes([t[i * 2], t[i * 2 + 1]]))
+            // 0: Not written by the EC
+            // 2731 (0 C): EC default for sensors it doesn't handle
+            .filter(|dk| *dk != 0 && *dk != DTT_TEMP_UNHANDLED);
         sensors.push(TempSensorInfo {
             index: i as u8,
             name,
             temp,
+            decikelvin,
         });
     }
 
@@ -685,7 +730,16 @@ pub fn print_thermal(ec: &CrosEc) {
         .unwrap_or(13);
     for sensor in &info.sensors {
         let name = format!("{}:", sensor.name);
-        println!("  {:<width$} {:>4}", name, sensor.temp);
+        if let Some(dk) = sensor.decikelvin {
+            println!(
+                "  {:<width$} {:>4} ({})",
+                name,
+                sensor.temp,
+                format_decikelvin(dk)
+            );
+        } else {
+            println!("  {:<width$} {:>4}", name, sensor.temp);
+        }
     }
 
     for fan in &info.fans {
@@ -804,6 +858,81 @@ pub fn get_cutoff_status(ec: &CrosEc) -> Option<bool> {
         .map(|res| res.status != 0)
 }
 
+/// OS power slider mode, as set by the BIOS on AMD systems
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerSlider {
+    DcBestPerformance,
+    DcBalanced,
+    DcBestEfficiency,
+    DcBatterySaver,
+    AcBestPerformance,
+    AcBalanced,
+    AcBestEfficiency,
+}
+impl PowerSlider {
+    fn from_u8(mode: u8) -> Option<Self> {
+        match mode {
+            1 => Some(Self::DcBestPerformance),
+            2 => Some(Self::DcBalanced),
+            4 => Some(Self::DcBestEfficiency),
+            8 => Some(Self::DcBatterySaver),
+            16 => Some(Self::AcBestPerformance),
+            32 => Some(Self::AcBalanced),
+            64 => Some(Self::AcBestEfficiency),
+            _ => None,
+        }
+    }
+}
+impl fmt::Display for PowerSlider {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let s = match self {
+            Self::DcBestPerformance => "DC, Best Performance",
+            Self::DcBalanced => "DC, Balanced",
+            Self::DcBestEfficiency => "DC, Best Power Efficiency",
+            Self::DcBatterySaver => "DC, Battery Saver",
+            Self::AcBestPerformance => "AC, Best Performance",
+            Self::AcBalanced => "AC, Balanced",
+            Self::AcBestEfficiency => "AC, Best Power Efficiency",
+        };
+        write!(f, "{}", s)
+    }
+}
+
+/// Print the AMD power profile the EC knows about
+///
+/// Only readable via the portio driver, prints nothing otherwise.
+fn print_amd_power_profile(ec: &CrosEc) {
+    let platform = smbios::get_platform();
+    // Only the Laptop 13 Ryzen 7040 and Laptop 16 ECs use the power slider
+    let is_laptop16 = smbios::get_family() == Some(PlatformFamily::Framework16);
+    if !is_laptop16 && platform != Some(Platform::Laptop13Amd7080) {
+        return;
+    }
+    let Some(slider) = ec.read_customized_memory(EC_MEMMAP_POWER_SLIDE, 1) else {
+        debug!("Power slider not readable, try --driver portio");
+        return;
+    };
+    println!("AMD Power Profile");
+    let slider = slider[0];
+    match PowerSlider::from_u8(slider) {
+        Some(mode) => println!("  Power Slider:     {}", mode),
+        // BIOS hasn't set it, e.g. before the OS ACPI driver is loaded
+        None if slider == 0 => println!("  Power Slider:     Not set"),
+        None => println!("  Power Slider:     Unknown ({:#04X})", slider),
+    }
+
+    // Only the Laptop 16 EC picks an STT table
+    if !is_laptop16 {
+        return;
+    }
+    if let Some(stt) = ec.read_customized_memory(EC_MEMMAP_STT_TABLE_NUMBER, 1) {
+        match stt[0] {
+            0 => println!("  STT Table:        None"),
+            n => println!("  STT Table:        {}", n),
+        }
+    }
+}
+
 pub fn get_and_print_power_info(ec: &CrosEc) -> i32 {
     // The desktop has no battery and the EC doesn't report AC presence,
     // because it's always powered by the internal power supply.
@@ -823,6 +952,7 @@ pub fn get_and_print_power_info(ec: &CrosEc) -> i32 {
     if let Some(power_info) = power_info(ec) {
         print_err_ref(&ec.get_charge_state(&power_info));
         print_battery_information(&power_info);
+        print_amd_power_profile(ec);
         if let Some(_battery) = &power_info.battery {
             return 0;
         }
@@ -1344,6 +1474,14 @@ pub fn standalone_mode(ec: &CrosEc) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_decikelvin_celsius() {
+        assert_eq!(format_decikelvin(2731), "0.0 C");
+        assert_eq!(format_decikelvin(3184), "45.3 C");
+        assert_eq!(format_decikelvin(2726), "-0.5 C");
+        assert_eq!(format_decikelvin(2600), "-13.1 C");
+    }
 
     #[test]
     fn decode_fan_speed() {

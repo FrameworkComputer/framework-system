@@ -124,7 +124,12 @@ fn init() -> bool {
         let res = ioperm(EC_LPC_ADDR_HOST_DATA as u64, 1, 1);
         assert_eq!(res, 0);
 
-        let res = ioperm(NPC_MEMMAP_OFFSET as u64, super::EC_MEMMAP_SIZE as u64, 1);
+        // Standard ChromeOS EC memmap plus the Framework customized one after it
+        let res = ioperm(
+            NPC_MEMMAP_OFFSET as u64,
+            (super::EC_CUSTOMIZED_MEMMAP_OFFSET + super::EC_CUSTOMIZED_MEMMAP_SIZE) as u64,
+            1,
+        );
         assert_eq!(res, 0);
     }
 
@@ -339,4 +344,20 @@ pub fn read_memory(offset: u16, length: u16) -> EcResult<Vec<u8>> {
     } else {
         Ok(transfer_read(NPC_MEMMAP_OFFSET, offset, length))
     }
+}
+
+/// Read from the Framework customized memory map, right after the standard one
+///
+/// Only Zephyr (NPCX) ECs map it, the MEC based ones (Intel 11th-13th Gen) don't.
+pub fn read_customized_memory(offset: u16, length: u16) -> EcResult<Vec<u8>> {
+    if !init() {
+        return Err(EcError::DeviceError("Failed to initialize".to_string()));
+    }
+
+    if has_mec() {
+        return Err(EcError::DeviceError(
+            "Customized memory map not available on MEC EC".to_string(),
+        ));
+    }
+    Ok(transfer_read(NPC_MEMMAP_OFFSET, offset, length))
 }
