@@ -9,10 +9,12 @@ use core::fmt;
 use core::prelude::v1::derive;
 use log::Level;
 
+use crate::ccgx::device::{PdController, PdPort};
 use crate::ccgx::{AppVersion, Application, BaseVersion, ControllerVersion, MainPdVersions};
 use crate::chromium_ec::command::EcRequestRaw;
 use crate::chromium_ec::commands::*;
 use crate::chromium_ec::*;
+use crate::os_specific;
 use crate::smbios;
 use crate::util::PlatformFamily;
 
@@ -1387,5 +1389,150 @@ mod tests {
         assert_eq!(format_threshold(None), "-");
         assert_eq!(format_threshold(Some(0)), "0");
         assert_eq!(format_threshold(Some(100)), "100");
+    }
+}
+
+/// Sources offering at most this much power are candidates for unlocking
+const PD_UNLOCK_MAX_LOW_POWER_MW: u32 = 15_000;
+
+fn fixed_sink_pdo(mv: u32, ma: u32) -> u32 {
+    ((mv / 50) << 10) | (ma / 10)
+}
+
+fn pd_port_power_mw(ec: &CrosEc, port: u8) -> Option<(u32, u32)> {
+    let info = EcRequestGetPdPortState { port }.send_command(ec).ok()?;
+    if info.pd_state == 0 || CypdPdPowerRole::from(info.power_role) != CypdPdPowerRole::Sink {
+        return None;
+    }
+    let voltage = { info.voltage } as u32;
+    let current = { info.current } as u32;
+    Some((voltage, current))
+}
+
+/// Ask USB-PD sources that only offer 15W to offer more.
+///
+/// Some sources, such as Mac oriented Thunderbolt 3 docks (e.g. Belkin
+/// Thunderbolt 3 Express Dock HD), only advertise 15W (5V/3A ... 20V/0.75A)
+/// to a sink until it sets the Capability Mismatch bit in its request, after
+/// they read the sink's capabilities and raise their offer.
+/// The default CCG8 sink PDOs include a 5-21V variable PDO with which the
+/// PD controller never sets Capability Mismatch.
+///
+/// For each sink port with a contract of at most 15W, temporarily load sink
+/// PDOs 5V/3A + 20V/5A, which makes the PD controller request with Capability
+/// Mismatch, then restore the original sink PDOs. The source keeps its raised
+/// offer for the rest of the connection.
+pub fn pd_unlock_power(ec: &CrosEc) {
+    // All of our systems have a maximum of 4 PD enabled ports
+    for port in 0..4u8 {
+        let Some((mv, ma)) = pd_port_power_mw(ec, port) else {
+            debug!("Port {}: Not a sink with PD contract", port);
+            continue;
+        };
+        let mw = mv * ma / 1000;
+        if mw > PD_UNLOCK_MAX_LOW_POWER_MW {
+            println!(
+                "USB-C Port {}: Already at {}.{:03}W, nothing to do",
+                port,
+                mw / 1000,
+                mw % 1000
+            );
+            continue;
+        }
+
+        let pd_port = if port < 2 {
+            PdPort::Right01
+        } else {
+            PdPort::Left23
+        };
+        let pd = PdController::new(pd_port, ec.clone());
+        let local_port = port % 2;
+        match pd.get_silicon_id() {
+            // Only tested on CCG8
+            Ok(0x3580) | Ok(0x3581) => {}
+            Ok(id) => {
+                println!(
+                    "USB-C Port {}: PD controller {:#06X} not supported",
+                    port, id
+                );
+                continue;
+            }
+            Err(err) => {
+                error!(
+                    "USB-C Port {}: Failed to access PD controller: {:?}",
+                    port, err
+                );
+                continue;
+            }
+        }
+
+        let original = match pd.get_sink_pdos(local_port) {
+            Ok(pdos) => pdos,
+            Err(err) => {
+                error!("USB-C Port {}: {:?}", port, err);
+                continue;
+            }
+        };
+        debug!("USB-C Port {}: Original sink PDOs: {:08X?}", port, original);
+        // First PDO must be vSafe5V fixed supply, keep its flags
+        if original[0] >> 30 != 0 || (original[0] >> 10) & 0x3FF != 100 {
+            error!(
+                "USB-C Port {}: Unexpected first sink PDO {:08X}",
+                port, original[0]
+            );
+            continue;
+        }
+        let trigger = [
+            (original[0] & !0x3FF) | (3000 / 10),
+            fixed_sink_pdo(20_000, 5_000),
+        ];
+
+        println!(
+            "USB-C Port {}: Source offers {}.{:03}W, requesting more power",
+            port,
+            mw / 1000,
+            mw % 1000
+        );
+        if let Err(err) = pd.set_sink_pdos(local_port, &trigger) {
+            error!("USB-C Port {}: Failed to set sink PDOs: {:?}", port, err);
+        } else {
+            // Give the source time to read our capabilities and re-advertise
+            os_specific::sleep(2_000_000);
+        }
+        // Always restore the original sink PDOs
+        if let Err(err) = pd.set_sink_pdos(local_port, &original) {
+            error!(
+                "USB-C Port {}: Failed to restore sink PDOs: {:?}",
+                port, err
+            );
+        }
+
+        // Wait for the new contract
+        let mut new_mw = mw;
+        let mut new = (mv, ma);
+        for _ in 0..15 {
+            os_specific::sleep(200_000);
+            if let Some((v, a)) = pd_port_power_mw(ec, port) {
+                new = (v, a);
+                new_mw = v * a / 1000;
+                if new_mw > PD_UNLOCK_MAX_LOW_POWER_MW {
+                    break;
+                }
+            }
+        }
+        println!(
+            "USB-C Port {}: Negotiated {}.{:03}V, {}mA, {}.{:03}W{}",
+            port,
+            new.0 / 1000,
+            new.0 % 1000,
+            new.1,
+            new_mw / 1000,
+            new_mw % 1000,
+            if new_mw > mw {
+                ""
+            } else {
+                " (source did not offer more)"
+            }
+        );
     }
 }

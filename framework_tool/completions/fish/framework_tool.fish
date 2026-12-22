@@ -102,6 +102,7 @@ complete -c framework_tool -l pdports-chromebook -d 'Show PD port info (generic 
 complete -c framework_tool -l info -d 'Show info from SMBIOS'
 complete -c framework_tool -l serialnums -d 'Show info about system serial numbers'
 complete -c framework_tool -l pd-info -d 'Show details about the PD controllers'
+complete -c framework_tool -l pd-unlock-power -d 'Ask USB-PD sources limited to 15W (e.g. Mac-only TB3 docks) for more power'
 complete -c framework_tool -l dp-hdmi-info -d 'Show details about connected DP or HDMI Expansion Cards'
 complete -c framework_tool -l audio-card-info -d 'Show details about connected Audio Expansion Cards (Needs root privileges)'
 complete -c framework_tool -l privacy -d 'Show privacy switch statuses (camera and microphone)'

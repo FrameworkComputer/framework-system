@@ -133,6 +133,10 @@ struct ClapCli {
     #[arg(long)]
     pd_enable: Option<u8>,
 
+    /// Ask USB-PD sources limited to 15W (e.g. Mac-only TB3 docks) for more power
+    #[arg(long)]
+    pd_unlock_power: bool,
+
     /// Show details about connected DP or HDMI Expansion Cards
     #[arg(long)]
     dp_hdmi_info: bool,
@@ -691,6 +695,7 @@ pub fn parse(args: &[String]) -> Cli {
         pd_reset: args.pd_reset,
         pd_disable: args.pd_disable,
         pd_enable: args.pd_enable,
+        pd_unlock_power: args.pd_unlock_power,
         dp_hdmi_info: args.dp_hdmi_info,
         dp_hdmi_update: args
             .dp_hdmi_update

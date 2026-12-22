@@ -85,6 +85,7 @@ _framework_tool() {
 '--info[Show info from SMBIOS]' \
 '--serialnums[Show info about system serial numbers]' \
 '--pd-info[Show details about the PD controllers]' \
+'--pd-unlock-power[Ask USB-PD sources limited to 15W (e.g. Mac-only TB3 docks) for more power]' \
 '--dp-hdmi-info[Show details about connected DP or HDMI Expansion Cards]' \
 '--audio-card-info[Show details about connected Audio Expansion Cards (Needs root privileges)]' \
 '--privacy[Show privacy switch statuses (camera and microphone)]' \
