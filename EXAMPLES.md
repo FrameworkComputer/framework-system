@@ -888,7 +888,8 @@ Fn Lock turned off
 
 Takes an Intel HEX file. Keyboard and touchpad don't work while flashing,
 it reads everything back to verify and checks the version afterwards.
-Flashing also resets the settings stored on the keyboard, like Fn Lock.
+Flashing keeps the settings stored on the keyboard, like Fn Lock. Add
+`--stm32-kbd-erase` to clear them too.
 
 ```
 # Check the file without flashing

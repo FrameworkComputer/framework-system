@@ -205,7 +205,8 @@ struct ClapCli {
     #[arg(long)]
     stm32_kbd_reset: bool,
 
-    /// Erase the STM32 keyboard controller, leaving keyboard and touchpad dead until flashed (needs --force)
+    /// Erase the STM32 keyboard controller, leaving keyboard and touchpad dead until flashed (needs --force).
+    /// With --flash-stm32-kbd, flash and also clear its settings, like Fn Lock
     #[arg(long)]
     stm32_kbd_erase: bool,
 
