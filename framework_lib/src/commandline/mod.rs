@@ -1225,7 +1225,7 @@ fn stm32_kbd_cmd(ec: &CrosEc, args: &Cli) -> i32 {
         let opts = stm32_kbd::FlashOptions {
             verify: !args.stm32_kbd_no_verify,
             set_no_update: args.stm32_kbd_update_protect,
-            keep_settings: false,
+            keep_settings: !args.stm32_kbd_erase,
         };
         stm32_kbd_flash(ec, path, &opts, args.dry_run)
     } else if args.stm32_kbd_identify {
@@ -2521,7 +2521,7 @@ Options:
       --stm32-kbd-update-protect  Ask automatic updaters to leave the keyboard alone
       --stm32-kbd-identify   Read the STM32 keyboard controller's chip ID from its bootloader
       --stm32-kbd-reset      Restart the STM32 keyboard controller
-      --stm32-kbd-erase      Erase the STM32 keyboard controller (needs --force)
+      --stm32-kbd-erase      Erase the STM32 keyboard controller (needs --force). With --flash-stm32-kbd, also clear settings
       --stm32-kbd-fn-lock <on|off>  Turn Fn Lock on or off on the STM32 keyboard controller
       --reboot-ec            Control EC RO/RW jump [possible values: reboot, jump-ro, jump-rw, cancel-jump, disable-jump]
       --ec-hib-delay [<SECONDS>]   Get or set EC hibernate delay (S5 to G3)

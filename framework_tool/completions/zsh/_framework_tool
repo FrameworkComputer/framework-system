@@ -91,7 +91,7 @@ _framework_tool() {
 '--stm32-kbd-info[Show firmware version and state of the STM32 keyboard controller (Laptop 12 2nd gen input deck)]' \
 '--stm32-kbd-identify[Read the STM32 keyboard controller'\''s chip ID from its bootloader (keyboard drops out briefly)]' \
 '--stm32-kbd-reset[Restart the STM32 keyboard controller (keyboard drops out briefly)]' \
-'--stm32-kbd-erase[Erase the STM32 keyboard controller, leaving keyboard and touchpad dead until flashed (needs --force)]' \
+'--stm32-kbd-erase[Erase the STM32 keyboard controller, leaving keyboard and touchpad dead until flashed (needs --force). With --flash-stm32-kbd, flash and also clear its settings, like Fn Lock]' \
 '--stm32-kbd-no-verify[Don'\''t read the firmware back after flashing (use with --flash-stm32-kbd)]' \
 '--stm32-kbd-update-protect[Ask automatic updaters to leave the keyboard alone (use with --flash-stm32-kbd)]' \
 '--intrusion[Show status of intrusion switch]' \
