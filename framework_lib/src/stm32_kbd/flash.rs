@@ -79,6 +79,9 @@ pub struct FlashOptions {
     /// Set the update protect flag (misc-flags slot 0) after writing.
     /// Automatic updaters are expected to leave the deck alone then.
     pub set_no_update: bool,
+    /// Keep the settings, such as Fn Lock: erase only the code and misc-flags
+    /// pages instead of the whole flash, leaving the storage partition alone.
+    pub keep_settings: bool,
 }
 
 impl Default for FlashOptions {
@@ -86,6 +89,7 @@ impl Default for FlashOptions {
         Self {
             verify: true,
             set_no_update: false,
+            keep_settings: false,
         }
     }
 }
@@ -447,8 +451,12 @@ fn flash_session(
 ) -> Stm32KbdResult<()> {
     let plan = Plan::new(img, opts.set_no_update);
 
-    progress(Stage::Erasing, 0, 0);
-    mass_erase(s, progress)?;
+    if opts.keep_settings {
+        erase_below_storage(s, progress)?;
+    } else {
+        progress(Stage::Erasing, 0, 0);
+        mass_erase(s, progress)?;
+    }
 
     let mut done = 0;
     for page in plan.first_page..=plan.last_page {
@@ -504,6 +512,26 @@ fn flash_session(
     Ok(())
 }
 
+/// Erase every page below the storage partition, one at a time: the code
+/// and the misc-flags slots, as a mass erase would, but not the settings.
+fn erase_below_storage(s: &mut Session, progress: Progress) -> Stm32KbdResult<()> {
+    let pages = page_of(STORAGE_BASE);
+    for page in 0..pages {
+        if !progress(Stage::Erasing, page as usize, pages as usize) {
+            return Err(cancelled());
+        }
+        let mut attempt = 0;
+        while let Err(e) = s.bl.erase_page(page as u16) {
+            attempt += 1;
+            if attempt >= PAGE_ATTEMPTS {
+                return Err(e);
+            }
+            s.restart(progress)?;
+        }
+    }
+    Ok(())
+}
+
 fn mass_erase(s: &mut Session, progress: Progress) -> Stm32KbdResult<()> {
     let mut attempt = 0;
     loop {
@@ -542,9 +570,10 @@ fn with_session<T>(
     }
 }
 
-/// Erase the controller and write the image: Enter, mass erase, write, read
-/// back, Exit. The mass erase also resets the settings (Fn Lock), because
-/// they live in NVS on the same flash.
+/// Erase the controller and write the image: Enter, erase, write, read back,
+/// Exit. The erase is a mass erase, which also resets the settings (Fn Lock)
+/// because they live in NVS on the same flash, unless
+/// [`FlashOptions::keep_settings`] is set.
 ///
 /// The deck drops out for the duration and re-enumerates afterwards, see
 /// [`fw_version_after_reset`] to check what it runs now.
@@ -629,6 +658,14 @@ mod tests {
             base,
             bytes: (0..len).map(|i| i as u8).collect(),
         }
+    }
+
+    #[test]
+    fn storage_starts_on_a_page() {
+        // Erasing the pages below storage must not touch it
+        let below = page_of(STORAGE_BASE);
+        assert_eq!(FLASH_BASE + below * PAGE_SIZE, STORAGE_BASE);
+        assert!(page_of(MISC_FLAGS_BASE) < below);
     }
 
     #[test]

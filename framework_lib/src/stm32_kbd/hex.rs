@@ -12,9 +12,9 @@ use super::{ErrorKind, Stm32KbdError, Stm32KbdResult};
 //   0xdfc0..0xdfff  misc-flags - 8 slots of one doubleword each
 //   0xe000..0xffff  storage - Zephyr NVS
 //
-// A slot reads all zeros when SET and all ones when CLEAR: a mass erase
-// precedes every write and leaves flash all ones, and programming only clears
-// bits. Slot 0 is update protect; 1..7 are unassigned, leave them erased.
+// A slot reads all zeros when SET and all ones when CLEAR: an erase precedes
+// every write and leaves flash all ones, and programming only clears bits.
+// Slot 0 is update protect; 1..7 are unassigned, leave them erased.
 pub const FLASH_BASE: u32 = 0x0800_0000;
 pub const FLASH_END: u32 = 0x0801_0000;
 /// First address past the code partition

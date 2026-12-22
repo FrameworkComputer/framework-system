@@ -223,19 +223,24 @@ impl<'a> Bootloader<'a> {
     }
 
     /// Erase one PAGE_SIZE page, counted from the start of flash
+    ///
+    /// Over I2C the page count goes in a frame of its own, with its checksum,
+    /// and is ACKed before the page numbers follow. Sent together,
+    /// the bootloader takes the first page byte for the count's checksum.
     pub fn erase_page(&self, page: u16) -> Stm32KbdResult<()> {
         let cmd = Self::require(self.cmd_er, "erase")?;
         send_cmd(self.ec, cmd, "Erase")?;
-        let frame: Vec<u8> = if cmd == CMD_ER {
-            // Regular erase: N-1 = 0, one page number, XOR
+        let (count, pages): (&[u8], Vec<u8>) = if cmd == CMD_ER {
+            // Regular erase: N-1 = 0 and its XOR, then the page and its XOR
             let p = page as u8;
-            [0, p, p].to_vec()
+            (&[0, 0], [p, p].to_vec())
         } else {
-            // Extended: 16-bit N-1 = 0, one 16-bit page number, XOR
+            // Extended: 16-bit N-1 = 0 and its XOR, then the 16-bit page and its XOR
             let [hi, lo] = page.to_be_bytes();
-            [0, 0, hi, lo, hi ^ lo].to_vec()
+            (&[0, 0, 0], [hi, lo, hi ^ lo].to_vec())
         };
-        write_then_ack(self.ec, &frame, WRITE_TIMEOUT_MS * 5, "the page erase")
+        write_then_ack(self.ec, count, ACK_TIMEOUT_MS, "the page count")?;
+        write_then_ack(self.ec, &pages, WRITE_TIMEOUT_MS * 5, "the page erase")
     }
 
     /// addr must be 4-byte aligned, data 1..MAX_DATA bytes. Padded to 4 with 0xFF.
