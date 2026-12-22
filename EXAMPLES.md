@@ -635,7 +635,7 @@ Battery Status
   Battery is:       connected
   Battery LFCC:     3693 mAh (Last Full Charge Capacity)
   Battery Capacity: 3409 mAh
-                    58.96 Wh
+                    58.096 Wh
   Charge level:     92%
   Battery discharging
 ```
@@ -980,7 +980,7 @@ USB-C Port 0:
   Power Role:    Sink
   Data Role:     Dfp
   VCONN:         Off
-  Negotiated:    48.000 V, 5000 mA, 240.0 W
+  Negotiated:    48.000 V, 5000 mA, 240.000 W
   CC Polarity:   CC1
   Port Partner:  Source
   EPR:           Active (Supported)
@@ -990,7 +990,7 @@ USB-C Port 1:
   Power Role:    Sink
   Data Role:     Ufp
   VCONN:         Off
-  Negotiated:    20.000 V, 3000 mA, 60.0 W
+  Negotiated:    20.000 V, 3000 mA, 60.000 W
   CC Polarity:   CC1
   Port Partner:  Source
   EPR:           Inactive
@@ -1005,7 +1005,7 @@ USB-C Port 0:
   Power Role:    Sink
   Data Role:     Ufp
   VCONN:         Off
-  Negotiated:    20.000 V, 5000 mA, 100.0 W
+  Negotiated:    20.000 V, 5000 mA, 100.000 W
   CC Polarity:   CC1
   Port Partner:  Source
   EPR:           Inactive
@@ -1020,7 +1020,7 @@ USB-C Port 0:
   Power Role:    Sink
   Data Role:     Dfp
   VCONN:         On
-  Negotiated:    20.000 V, 3250 mA, 65.0 W
+  Negotiated:    20.000 V, 3250 mA, 65.000 W
   CC Polarity:   CC2
   Port Partner:  Source
   EPR:           Inactive
@@ -1037,7 +1037,7 @@ USB-C Port 2:
   Power Role:    Source
   Data Role:     Dfp
   VCONN:         Off
-  Negotiated:    5.000 V, 3000 mA, 15.0 W
+  Negotiated:    5.000 V, 3000 mA, 15.000 W
   CC Polarity:   CC1
 ```
 
@@ -1061,7 +1061,7 @@ USB-C Port 1:
   Power Role:    Source
   Data Role:     Dfp
   VCONN:         On
-  Negotiated:    5.000 V, 410 mA, 2.50 W
+  Negotiated:    5.000 V, 410 mA, 2.050 W
   CC Polarity:   CC1
   Port Partner:  Sink
   DP Alt Mode:   DFP_D Connected, HPD High (0x81)

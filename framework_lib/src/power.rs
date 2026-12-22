@@ -830,6 +830,11 @@ pub fn get_and_print_power_info(ec: &CrosEc) -> i32 {
     1
 }
 
+/// Format a value in mV, mW or mWh as V, W or Wh with three decimals
+fn format_milli(milli: u64) -> String {
+    format!("{}.{:03}", milli / 1000, milli % 1000)
+}
+
 fn print_battery_information(power_info: &PowerInfo) {
     println!("Battery Status");
     print!("  AC is:            ");
@@ -848,7 +853,7 @@ fn print_battery_information(power_info: &PowerInfo) {
         );
         println!("  Battery Capacity: {} mAh", battery.remaining_capacity);
         let wah = battery.remaining_capacity as u64 * battery.present_voltage as u64 / 1000;
-        println!("                    {}.{:2} Wh", wah / 1000, wah % 1000);
+        println!("                    {} Wh", format_milli(wah));
         if battery.last_full_charge_capacity == 0 {
             println!("  Charge level:     Unknown (LFCC is 0)");
         } else {
@@ -862,9 +867,8 @@ fn print_battery_information(power_info: &PowerInfo) {
             println!("  Battery Type:     {}", battery.battery_type);
 
             println!(
-                "  Present Voltage:  {}.{} V",
-                battery.present_voltage / 1000,
-                battery.present_voltage % 1000
+                "  Present Voltage:  {} V",
+                format_milli(battery.present_voltage as u64)
             );
             println!("  Present Rate:     {} mA", battery.present_rate);
             // We only have a single battery in all our systems
@@ -874,15 +878,10 @@ fn print_battery_information(power_info: &PowerInfo) {
 
             println!("  Design Capacity:  {} mAh", battery.design_capacity);
             let design_wah = battery.design_capacity as u64 * battery.design_voltage as u64 / 1000;
+            println!("                    {} Wh", format_milli(design_wah));
             println!(
-                "                    {}.{} Wh",
-                design_wah / 1000,
-                design_wah % 1000
-            );
-            println!(
-                "  Design Voltage:   {}.{} V",
-                battery.design_voltage / 1000,
-                battery.design_voltage % 1000
+                "  Design Voltage:   {} V",
+                format_milli(battery.design_voltage as u64)
             );
             println!("  Cycle Count:      {}", battery.cycle_count);
         }
@@ -1110,12 +1109,10 @@ pub fn get_and_print_cypd_pd_info(ec: &CrosEc) {
                 if info.vconn != 0 { "On" } else { "Off" }
             );
             println!(
-                "  Negotiated:    {}.{:03} V, {} mA, {}.{} W",
-                voltage / 1000,
-                voltage % 1000,
+                "  Negotiated:    {} V, {} mA, {} W",
+                format_milli(voltage as u64),
                 current,
-                watts_mw / 1000,
-                watts_mw % 1000,
+                format_milli(watts_mw as u64),
             );
             println!(
                 "  CC Polarity:   {}",
@@ -1231,11 +1228,9 @@ pub fn get_and_print_pd_info(ec: &CrosEc) -> i32 {
             let volt_max = { info.meas.voltage_max };
             let volt_now = { info.meas.voltage_now };
             println!(
-                "  Voltage Now:   {}.{} V, Max: {}.{} V",
-                volt_now / 1000,
-                volt_now % 1000,
-                volt_max / 1000,
-                volt_max % 1000,
+                "  Voltage Now:   {} V, Max: {} V",
+                format_milli(volt_now as u64),
+                format_milli(volt_max as u64),
             );
 
             let cur_lim = { info.meas.current_lim };
@@ -1246,11 +1241,7 @@ pub fn get_and_print_pd_info(ec: &CrosEc) -> i32 {
                 if info.dualrole { "DRP" } else { "Charger" }
             );
             let max_power_mw = { info.max_power } / 1000;
-            println!(
-                "  Max Power:     {}.{} W",
-                max_power_mw / 1000,
-                max_power_mw % 1000
-            );
+            println!("  Max Power:     {} W", format_milli(max_power_mw as u64));
         } else {
             println!("  Role:          Unknown");
             println!("  Charging Type: Unknown");
@@ -1387,5 +1378,13 @@ mod tests {
         assert_eq!(format_threshold(None), "-");
         assert_eq!(format_threshold(Some(0)), "0");
         assert_eq!(format_threshold(Some(100)), "100");
+    }
+
+    #[test]
+    fn format_milli_decimals() {
+        // Zeros after the decimal point must not get lost
+        assert_eq!(format_milli(55008), "55.008");
+        assert_eq!(format_milli(2050), "2.050");
+        assert_eq!(format_milli(20000), "20.000");
     }
 }
