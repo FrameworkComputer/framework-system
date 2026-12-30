@@ -321,7 +321,7 @@ pub fn parse(args: &[String]) -> Cli {
             pdports: cli.pdports,
             pdports_chromebook: cli.pdports_chromebook,
             privacy: cli.privacy,
-            pd_info: cli.version,
+            pd_info: cli.pd_info,
             // pd_reset
             // pd_disable
             // pd_enable
@@ -3292,4 +3292,27 @@ fn handle_fp_brightness(ec: &CrosEc, maybe_brightness: Option<u8>) -> EcResult<(
     println!("  Brightness: {}%", brightness);
 
     Ok(())
+}
+
+#[cfg(all(test, feature = "readonly", not(feature = "uefi")))]
+mod readonly_tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn readonly_keeps_pd_info() {
+        let cli = parse(&args(&["framework_tool", "--pd-info"]));
+        assert!(cli.pd_info);
+        assert!(!cli.version);
+    }
+
+    #[test]
+    fn readonly_version_is_not_pd_info() {
+        let cli = parse(&args(&["framework_tool", "--version"]));
+        assert!(cli.version);
+        assert!(!cli.pd_info);
+    }
 }
