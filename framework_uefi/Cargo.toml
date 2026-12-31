@@ -18,7 +18,7 @@ default = [ ]
 readonly = [ "framework_lib/readonly" ]
 
 [dependencies]
-uefi = { version = "0.41", features = ["alloc"] }
+uefi = { version = "0.41", features = ["alloc", "panic_handler"] }
 log = { version = "0.4", default-features = true }
 
 [dependencies.framework_lib]
